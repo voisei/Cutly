@@ -1031,6 +1031,16 @@ fieldset:disabled {
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
 }
+.estimate {
+  display: flex;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+.estimate strong {
+  font-variant-numeric: tabular-nums;
+}
 .done {
   display: grid;
   gap: 8px;

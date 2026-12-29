@@ -8,7 +8,9 @@ import {
   CanvasSource,
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
+  MkvOutputFormat,
   Mp4OutputFormat,
+  NullTarget,
   Output,
   Quality,
   WebMOutputFormat,
@@ -16,21 +18,25 @@ import {
   type InputVideoTrack,
 } from 'mediabunny';
 import { getMedia, openInput } from '../media/library';
-import { clipEnd, isActiveAt, isAudible, projectDuration, sourceTime } from '../model/timeline';
+import { clipEnd, isActiveAt, isAudible, projectDuration, sourceTime, visibleClips } from '../model/timeline';
 import type { Clip, Project } from '../model/types';
 import { gifFrame, type GifFrame } from './gif-frame';
+import { sampleFrames } from './sample-frames';
 import { renderFrame, type Drawable, type VideoFrames } from './render';
 import { loadFont } from './text';
+import { changedBox, frameBytes, imageChunks, muxWebp, type WebpFrame } from './webp';
 
-export type ExportFormat = 'mp4' | 'webm' | 'gif' | 'png';
+export type ExportFormat = 'mp4' | 'webm' | 'gif' | 'webp' | 'png';
 
 export interface ExportOptions {
   format: ExportFormat;
+  /** 움직임 없이 at 시각의 장면 한 장만 저장한다. */
+  still: boolean;
   /** 결과물의 긴 변(px) */
   longSide: number;
   fps: number;
   quality: 'medium' | 'high' | 'very-high';
-  /** PNG로 저장할 시각 */
+  /** 한 장으로 저장할 시각 */
   at: number;
 }
 
@@ -59,6 +65,15 @@ const matchVideoElementColors = async (track: InputVideoTrack): Promise<void> =>
     colorSpace: { primaries: 'smpte170m', transfer: 'smpte170m', matrix: 'smpte170m', fullRange: false },
   };
   track.getDecoderConfig = async () => sd;
+};
+
+const WEBP_QUALITY: Record<ExportOptions['quality'], number> = { medium: 0.6, high: 0.8, 'very-high': 0.92 };
+
+const toWebp = async (canvas: OffscreenCanvas, quality: ExportOptions['quality']): Promise<Blob> => {
+  const blob = await canvas.convertToBlob({ type: 'image/webp', quality: WEBP_QUALITY[quality] });
+  // WebP를 못 만드는 브라우저는 말없이 PNG를 돌려준다.
+  if (blob.type !== 'image/webp') throw new Error('이 브라우저는 WebP로 저장할 수 없습니다. 최신 Chrome이나 Edge에서 열어 주세요.');
+  return blob;
 };
 
 const throwIfAborted = (signal: AbortSignal): void => signal.throwIfAborted();
@@ -215,15 +230,21 @@ type Job = {
   progress: Progress;
 };
 
+const pickVideoCodec = async (opts: ExportOptions, canvas: OffscreenCanvas) => {
+  const mp4 = opts.format === 'mp4';
+  const codec = await getFirstEncodableVideoCodec(mp4 ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp9', 'vp8', 'av1'], {
+    width: canvas.width,
+    height: canvas.height,
+    quality: new Quality(opts.quality),
+  });
+  if (!codec) throw new Error('이 브라우저는 영상 인코딩을 지원하지 않습니다. 최신 Chrome이나 Edge에서 열어 주세요.');
+  return codec;
+};
+
 const exportVideo = async ({ p, opts, times, canvas, draw, signal, progress }: Job): Promise<ExportResult> => {
   const mp4 = opts.format === 'mp4';
   const quality = new Quality(opts.quality);
-  const size = { width: canvas.width, height: canvas.height };
-  const codec = await getFirstEncodableVideoCodec(mp4 ? ['avc', 'hevc', 'vp9', 'av1'] : ['vp9', 'vp8', 'av1'], {
-    ...size,
-    quality,
-  });
-  if (!codec) throw new Error('이 브라우저는 영상 인코딩을 지원하지 않습니다. 최신 Chrome이나 Edge에서 열어 주세요.');
+  const codec = await pickVideoCodec(opts, canvas);
   const notes: string[] = [];
   if (mp4 && codec !== 'avc') notes.push('H.264를 쓸 수 없어 다른 코덱으로 저장했습니다. 일부 플레이어에서 안 열릴 수 있습니다.');
 
@@ -270,6 +291,58 @@ const exportVideo = async ({ p, opts, times, canvas, draw, signal, progress }: J
   };
 };
 
+const gifDelta = (rgba: Uint8ClampedArray, prev: Uint8ClampedArray | null, clear: boolean, delay: number): GifFrame | null =>
+  clear && prev && equal(rgba, prev) ? null : gifFrame(rgba, clear ? null : prev, delay);
+
+const writeGif = (enc: ReturnType<typeof GIFEncoder>, f: GifFrame, w: number, h: number, clear: boolean): void =>
+  enc.writeFrame(f.index, w, h, {
+    palette: f.palette,
+    transparent: true,
+    transparentIndex: f.transparentIndex,
+    delay: f.delay * 10,
+    repeat: 0,
+    dispose: clear ? 2 : 1,
+  });
+
+/** 앞 프레임과 달라진 부분만 잘라 인코딩한다. 같으면 null. */
+const webpDelta = async (
+  canvas: OffscreenCanvas,
+  rgba: Uint8ClampedArray,
+  prev: Uint8ClampedArray | null,
+  quality: ExportOptions['quality'],
+  ms: number,
+): Promise<WebpFrame | null> => {
+  const { width, height } = canvas;
+  const box = prev ? changedBox(rgba, prev, width, height) : { x: 0, y: 0, w: width, h: height };
+  if (!box) return null;
+  const part = new OffscreenCanvas(box.w, box.h);
+  part.getContext('2d')!.drawImage(canvas, -box.x, -box.y);
+  const file = await (await toWebp(part, quality)).arrayBuffer();
+  return { ...box, ms, data: imageChunks(new Uint8Array(file)) };
+};
+
+const exportWebp = async ({ p, opts, times, canvas, draw, signal, progress }: Job): Promise<ExportResult> => {
+  const ctx = canvas.getContext('2d')!;
+  const { width, height } = canvas;
+  const frames: WebpFrame[] = [];
+  const breathe = makeBreather();
+  let prev: Uint8ClampedArray | null = null;
+  for (let i = 0; i < times.length; i++) {
+    throwIfAborted(signal);
+    await draw(times[i]);
+    const rgba = ctx.getImageData(0, 0, width, height).data;
+    const ms = Math.round(((i + 1) * 1000) / opts.fps) - Math.round((i * 1000) / opts.fps);
+    const frame = await webpDelta(canvas, rgba, prev, opts.quality, ms);
+    if (frame) frames.push(frame);
+    else frames[frames.length - 1].ms += ms;
+    prev = rgba;
+    progress((i + 1) / times.length);
+    await breathe();
+  }
+  const blob = new Blob(muxWebp(width, height, frames, p.background === null), { type: 'image/webp' });
+  return { blob, extension: 'webp', note: null };
+};
+
 const exportGif = async ({ p, opts, times, canvas, draw, signal, progress }: Job): Promise<ExportResult> => {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const { width, height } = canvas;
@@ -278,25 +351,14 @@ const exportGif = async ({ p, opts, times, canvas, draw, signal, progress }: Job
   const breathe = makeBreather();
   let prev: Uint8ClampedArray | null = null;
   let pending: GifFrame | null = null;
-  const flush = () => {
-    if (!pending) return;
-    enc.writeFrame(pending.index, width, height, {
-      palette: pending.palette,
-      transparent: true,
-      transparentIndex: pending.transparentIndex,
-      delay: pending.delay * 10,
-      repeat: 0,
-      dispose: clear ? 2 : 1,
-    });
-  };
+  const flush = () => pending && writeGif(enc, pending, width, height, clear);
   for (let i = 0; i < times.length; i++) {
     throwIfAborted(signal);
     await draw(times[i]);
     const rgba = ctx.getImageData(0, 0, width, height).data;
     // GIF 시간 단위는 1/100초라, 누적 오차가 없도록 차이로 계산한다.
     const delay = Math.round(((i + 1) * 100) / opts.fps) - Math.round((i * 100) / opts.fps);
-    const same = clear && prev ? equal(rgba, prev) : false;
-    const frame = same ? null : gifFrame(rgba, clear ? null : prev, delay);
+    const frame = gifDelta(rgba, prev, clear, delay);
     if (frame) {
       flush();
       pending = frame;
@@ -316,38 +378,137 @@ const equal = (a: Uint8ClampedArray, b: Uint8ClampedArray): boolean => {
   return x.every((v, i) => v === y[i]);
 };
 
+const isVideo = (f: ExportFormat): boolean => f === 'mp4' || f === 'webm';
+
+/** 그릴 준비를 마친 캔버스를 넘겨 주고, 끝나면 정리한다. */
+const withRenderer = async <T>(
+  p: Project,
+  opts: ExportOptions,
+  times: number[],
+  use: (canvas: OffscreenCanvas, draw: (t: number) => Promise<void>) => Promise<T>,
+): Promise<T> => {
+  await Promise.all(p.clips.filter((c) => c.text).map((c) => loadFont(c.text!)));
+  const { w, h } = outputSize(p, opts.longSide, isVideo(opts.format));
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d', { willReadFrequently: !isVideo(opts.format) && !opts.still })!;
+  const reader = new VideoReader(p, times);
+  try {
+    return await use(canvas, async (t) => {
+      await reader.advance(t);
+      renderFrame(ctx, p, t, reader.frame, w / p.width);
+    });
+  } finally {
+    reader.dispose();
+  }
+};
+
+const frameTimes = (p: Project, opts: ExportOptions): number[] => {
+  const duration = projectDuration(p);
+  if (duration <= 0) throw new Error('타임라인이 비어 있습니다.');
+  if (opts.still) return [Math.min(opts.at, duration - 1e-3)];
+  return Array.from({ length: Math.max(1, Math.round(duration * opts.fps)) }, (_, i) => i / opts.fps);
+};
+
 export const exportProject = async (
   p: Project,
   opts: ExportOptions,
   progress: Progress,
   signal: AbortSignal,
 ): Promise<ExportResult> => {
-  const duration = projectDuration(p);
-  if (duration <= 0) throw new Error('타임라인이 비어 있습니다.');
-  await Promise.all(p.clips.filter((c) => c.text).map((c) => loadFont(c.text!)));
-
-  const still = opts.format === 'png';
-  const { w, h } = outputSize(p, opts.longSide, !still && opts.format !== 'gif');
-  const canvas = new OffscreenCanvas(w, h);
-  const ctx = canvas.getContext('2d', { willReadFrequently: opts.format === 'gif' })!;
-  const count = Math.max(1, Math.round(duration * opts.fps));
-  const times = still ? [Math.min(opts.at, duration - 1e-3)] : Array.from({ length: count }, (_, i) => i / opts.fps);
-  const reader = new VideoReader(p, times);
-  const draw = async (t: number) => {
-    await reader.advance(t);
-    renderFrame(ctx, p, t, reader.frame, w / p.width);
-  };
-  try {
-    if (still) {
+  const times = frameTimes(p, opts);
+  return withRenderer(p, opts, times, async (canvas, draw) => {
+    if (opts.still) {
       await draw(times[0]);
+      const webp = opts.format === 'webp';
+      const blob = await (webp ? toWebp(canvas, opts.quality) : canvas.convertToBlob({ type: 'image/png' }));
       progress(1);
-      return { blob: await canvas.convertToBlob({ type: 'image/png' }), extension: 'png', note: null };
+      return { blob, extension: webp ? 'webp' : 'png', note: null };
     }
     const job: Job = { p, opts, times, canvas, draw, signal, progress };
-    return await (opts.format === 'gif' ? exportGif(job) : exportVideo(job));
-  } finally {
-    reader.dispose();
-  }
+    return opts.format === 'gif' ? exportGif(job) : opts.format === 'webp' ? exportWebp(job) : exportVideo(job);
+  });
+};
+
+/** 소리의 초당 바이트. AAC와 Opus 모두 'high'는 128kbps */
+const AUDIO_RATE = 16_000;
+const KEY_EVERY = 2;
+
+/**
+ * 결과물의 예상 크기(바이트). 군데군데 몇 프레임만 실제로 인코딩해 보고 전체로 늘려 계산한다.
+ * 짧으면 전부 인코딩하므로 거의 정확하다.
+ */
+export const estimateSize = async (p: Project, opts: ExportOptions, signal: AbortSignal): Promise<number> => {
+  if (opts.still) return (await exportProject(p, opts, () => {}, signal)).blob.size;
+  const all = frameTimes(p, opts);
+  const scenes = all.map((t) => visibleClips(p, t).map((c) => c.id).join());
+  const { full, delta, cuts } = isVideo(opts.format) ? sampleFrames(scenes, 6, 8, false) : sampleFrames(scenes, 4, 5, true);
+  const wanted = [...new Set([...full, ...delta, ...delta.map((i) => i - 1)])].sort((a, b) => a - b);
+  const times = wanted.map((i) => all[i]);
+  const breathe = makeBreather();
+  const mean = (list: number[]) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : 0);
+
+  return withRenderer(p, opts, times, async (canvas, draw) => {
+    if (isVideo(opts.format)) {
+      const sizes: number[] = [];
+      const output = new Output({ format: new MkvOutputFormat(), target: new NullTarget() });
+      const video = new CanvasSource(canvas, {
+        codec: await pickVideoCodec(opts, canvas),
+        quality: new Quality(opts.quality),
+        keyFrameInterval: 1e6,
+        onEncodedPacket: (packet) => void sizes.push(packet.byteLength),
+      });
+      output.addVideoTrack(video, { frameRate: opts.fps });
+      try {
+        await output.start();
+        for (let n = 0; n < times.length; n++) {
+          throwIfAborted(signal);
+          await draw(times[n]);
+          await video.add(n / opts.fps, 1 / opts.fps, { keyFrame: full.includes(wanted[n]) });
+          await breathe();
+        }
+        await output.finalize();
+      } catch (e) {
+        if (output.state !== 'finalized') await output.cancel().catch(() => {});
+        throw e;
+      }
+      const key = mean(sizes.filter((_, n) => full.includes(wanted[n])));
+      const rest = mean(sizes.filter((_, n) => !full.includes(wanted[n])));
+      // 다 재어 봤으면 장면이 바뀐 프레임은 이미 rest에 들어 있다. 아니면 키 프레임만큼 크다고 본다.
+      const big = Math.ceil(all.length / (KEY_EVERY * opts.fps)) + (times.length < all.length ? cuts.length : 0);
+      const audio = p.clips.some((c) => isAudible(p, c)) ? AUDIO_RATE * projectDuration(p) : 0;
+      return big * key + Math.max(0, all.length - big) * rest + audio;
+    }
+
+    const ctx = canvas.getContext('2d')!;
+    const { width, height } = canvas;
+    const clear = p.background === null;
+    const measure = async (rgba: Uint8ClampedArray, before: Uint8ClampedArray | null): Promise<number> => {
+      if (opts.format === 'webp') {
+        const f = await webpDelta(canvas, rgba, before, opts.quality, 0);
+        return f ? frameBytes(f) : 0;
+      }
+      const f = gifDelta(rgba, before, clear, 0);
+      if (!f) return 0;
+      const enc = GIFEncoder();
+      writeGif(enc, f, width, height, clear);
+      return enc.bytes().length;
+    };
+    const cut = new Set(cuts);
+    const usual: number[] = [];
+    const changed: number[] = [];
+    let first = 0;
+    let prev: { i: number; rgba: Uint8ClampedArray } | null = null;
+    for (const i of wanted) {
+      throwIfAborted(signal);
+      await draw(all[i]);
+      const rgba = ctx.getImageData(0, 0, width, height).data;
+      if (i === 0) first = await measure(rgba, null);
+      else if (delta.includes(i) && prev?.i === i - 1) (cut.has(i) ? changed : usual).push(await measure(rgba, prev.rgba));
+      prev = { i, rgba };
+      await breathe();
+    }
+    return first + mean(changed) * cuts.length + mean(usual) * (all.length - 1 - cuts.length);
+  });
 };
 
 declare global {
