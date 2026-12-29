@@ -18,21 +18,14 @@ export const MediaPanel = () => {
   const assets = useEditor((s) => s.project.assets);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setOver(false);
-    if (e.dataTransfer.files.length) void importFiles([...e.dataTransfer.files]);
-  };
   return (
     <div
       className={`media${over ? ' over' : ''}`}
-      onDragOver={(e) => {
-        e.preventDefault();
+      onDragOver={(e: DragEvent) => {
         if (e.dataTransfer.types.includes('Files')) setOver(true);
       }}
       onDragLeave={() => setOver(false)}
-      onDrop={onDrop}
+      onDrop={() => setOver(false)}
     >
       <div className="row">
         <button className="primary" onClick={() => input.current?.click()}>
@@ -58,7 +51,7 @@ export const MediaPanel = () => {
       />
       {assets.length === 0 ? (
         <div className="empty">
-          <p>이미지, GIF, 영상, 음악을 여기로 끌어다 놓으세요.</p>
+          <p>이미지, GIF, 영상, 음악을 끌어다 놓으면 바로 타임라인에 들어갑니다.</p>
           <p>이미지를 먼저 넣고 GIF를 미리보기 위에 놓으면 바로 얹힙니다.</p>
           <button onClick={() => void loadSample()}>예제로 시작하기</button>
         </div>

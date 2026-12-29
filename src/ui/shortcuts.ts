@@ -84,6 +84,17 @@ const onPaste = (e: ClipboardEvent): void => {
   } else if (pasteClips()) e.preventDefault();
 };
 
+/** 미리보기와 타임라인이 아닌 곳에 놓은 파일도 재생헤드 자리에 바로 넣는다. 막지 않으면 브라우저가 파일을 열어 버린다. */
+const onDragOver = (e: DragEvent): void => {
+  if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
+};
+const onDrop = (e: DragEvent): void => {
+  const files = [...(e.dataTransfer?.files ?? [])];
+  if (!files.length) return;
+  e.preventDefault();
+  if (!document.querySelector('dialog[open]')) void importFiles(files, {});
+};
+
 export const bindShortcuts = (): (() => void) => {
   const onKeyUp = (e: KeyboardEvent) => {
     if (ARROWS[e.code]) endGesture();
@@ -91,9 +102,13 @@ export const bindShortcuts = (): (() => void) => {
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('paste', onPaste);
+  window.addEventListener('dragover', onDragOver);
+  window.addEventListener('drop', onDrop);
   return () => {
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('paste', onPaste);
+    window.removeEventListener('dragover', onDragOver);
+    window.removeEventListener('drop', onDrop);
   };
 };

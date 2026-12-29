@@ -934,6 +934,14 @@ li:focus-within .acts button {
   background: var(--select);
   pointer-events: none;
 }
+.snapline.drop-at {
+  width: 3px;
+  background: var(--accent);
+}
+.timeline.dropping {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .playhead {
   position: absolute;
   top: 0;

@@ -61,7 +61,13 @@ const overlayDuration = (p: Project, start: number, wanted: number): number => {
   return left > 0.5 ? Math.min(wanted, left) : wanted;
 };
 
-export const addAsset = (assetId: string, where: Placement = {}): void => {
+/** 다음 클립 앞의 빈틈에 들어가면 빈틈만큼만 채운다. */
+const gapDuration = (p: Project, trackId: string, start: number, wanted: number): number => {
+  const next = Math.min(...p.clips.filter((c) => c.trackId === trackId && c.start >= start).map((c) => c.start));
+  return next - start > 0.3 ? Math.min(wanted, next - start) : wanted;
+};
+
+export const addAsset = (assetId: string, wanted: Placement = {}): Clip | undefined => {
   const p0 = currentProject();
   const asset = p0.assets.find((a) => a.id === assetId);
   if (!asset) return;
@@ -71,9 +77,12 @@ export const addAsset = (assetId: string, where: Placement = {}): void => {
   const adopt = first && p.autoCanvas;
   if (adopt) p = { ...p, ...canvasSizeFor(asset.width, asset.height) };
 
-  const start = snapToFrame(where.start ?? now(), p.fps);
+  const start = snapToFrame(wanted.start ?? now(), p.fps);
+  // 이미 다른 클립이 있는 자리에 놓으면 멀리 밀어내지 않고, 놓은 시각 그대로 위 트랙에 얹는다.
+  const where = wanted.trackId && !isFree(p, wanted.trackId, start, 1 / p.fps) ? { ...wanted, trackId: undefined } : wanted;
   const still = asset.kind === 'image' || asset.kind === 'gif';
-  const duration = still && !where.trackId ? overlayDuration(p, start, initialDuration(asset)) : initialDuration(asset);
+  let duration = initialDuration(asset);
+  if (still) duration = where.trackId ? gapDuration(p, where.trackId, start, duration) : overlayDuration(p, start, duration);
   const canvas = { w: p.width, h: p.height };
   const natural = { w: asset.width, h: asset.height };
   let scale = 1;
@@ -100,29 +109,47 @@ export const addAsset = (assetId: string, where: Placement = {}): void => {
   commit(() => done.project);
   select([done.clip.id]);
   if (!isActiveAt(done.clip, now())) seek(done.clip.start);
+  return done.clip;
 };
 
+const isGifFile = (f: File): boolean => f.type === 'image/gif';
+
+/**
+ * where가 없으면 미디어 목록에만 넣는다. 여러 개를 타임라인에 놓으면 사진과 영상은 순서대로 이어 붙이고,
+ * GIF는 그 위에, 소리는 그 아래에 놓는다.
+ */
 export const importFiles = async (files: Iterable<File>, where?: Placement): Promise<void> => {
-  let placement = where;
-  for (const file of files) {
+  let placement = where && { start: now(), ...where };
+  const after = new Map<string, Placement>();
+  // 배경이 될 사진과 영상을 먼저 놓아야 GIF가 그 위에 올라간다.
+  const ordered = [...files].sort((a, b) => Number(isGifFile(a)) - Number(isGifFile(b)));
+  for (const file of ordered) {
     let asset: Asset;
+    const slow = setTimeout(() => toast(`${file.name} 불러오는 중…`), 400);
     try {
       asset = await loadMedia(file, file.name);
     } catch (e) {
       console.error(e);
       toast(`${file.name}: ${e instanceof ImportError ? e.message : '파일을 읽는 중 오류가 났습니다.'}`, true);
       continue;
+    } finally {
+      clearTimeout(slow);
     }
     commit((p) => ({ ...p, assets: [...p.assets, asset] }));
     saveMedia(asset.id, file).catch((e) => {
       console.warn(e);
       toast('저장 공간이 부족해 자동 저장되지 않습니다. 프로젝트 파일로 저장해 주세요.', true);
     });
-    if (placement) {
+    if (!placement) continue;
+    if (placement.at) {
       addAsset(asset.id, placement);
       // 여러 개를 한꺼번에 놓으면 조금씩 어긋나게 놓아 서로 가리지 않게 한다.
-      if (placement.at) placement = { ...placement, at: { x: placement.at.x + 32, y: placement.at.y + 32 } };
+      placement = { ...placement, at: { x: placement.at.x + 32, y: placement.at.y + 32 } };
+      continue;
     }
+    const group = asset.kind === 'video' ? 'image' : asset.kind;
+    const clip = addAsset(asset.id, after.get(group) ?? placement);
+    if (clip) after.set(group, { trackId: clip.trackId, start: clipEnd(clip) });
   }
 };
 

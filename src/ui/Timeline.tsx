@@ -117,6 +117,21 @@ export const Timeline = () => {
     [],
   );
 
+  // 새로 들어간 클립이 화면 밖에 있으면 보이는 곳까지 스크롤한다.
+  const count = useRef(project.clips.length);
+  useEffect(() => {
+    const added = project.clips.length > count.current;
+    count.current = project.clips.length;
+    const el = scroller.current!;
+    const clip = added && selection.length === 1 && el.querySelector<HTMLElement>(`[data-clip="${selection[0]}"]`);
+    if (!clip) return;
+    const r = clip.getBoundingClientRect();
+    const v = el.getBoundingClientRect();
+    if (r.left > v.right - 24 || r.right < v.left + HEAD + 8) el.scrollLeft += r.left - v.left - HEAD - 40;
+    if (r.top < v.top + 26) el.scrollTop += r.top - v.top - 32;
+    else if (r.bottom > v.bottom) el.scrollTop += r.bottom - v.bottom + 6;
+  }, [project.clips.length, selection]);
+
   const timeAt = (clientX: number) => {
     const el = scroller.current!;
     return Math.max(0, (clientX - el.getBoundingClientRect().left - HEAD + el.scrollLeft) / zoom);
@@ -258,16 +273,24 @@ export const Timeline = () => {
     );
   };
 
+  /** 놓으면 들어갈 자리. 내용이 끝난 뒤에 놓으면 검은 빈틈이 생기지 않게 끝에 붙인다. */
+  const dropAt = (e: DragEvent): { trackId: string; start: number } => {
+    let start = Math.min(timeAt(e.clientX), duration);
+    if (snapping) start += snapEdges([start], snapTargets(project, new Set(), usePlayer.getState().time), SNAP_PX / zoom).delta;
+    start = Math.max(0, snapToFrame(start, project.fps));
+    const under = laneUnder(e.clientY);
+    const id = under && under !== 'above' ? under.id : '';
+    return { trackId: id && isFree(project, id, start, 1 / project.fps) ? id : '', start };
+  };
   const dragOver = (e: DragEvent) => {
     e.preventDefault();
-    const under = laneUnder(e.clientY);
-    const start = snapToFrame(timeAt(e.clientX), project.fps);
-    setDrop(under && under !== 'above' ? { trackId: under.id, start } : { trackId: '', start });
+    const at = dropAt(e);
+    if (at.trackId !== drop?.trackId || at.start !== drop.start) setDrop(at);
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const at = drop ?? { trackId: '', start: 0 };
+    const at = dropAt(e);
     setDrop(null);
     const where = { start: at.start, ...(at.trackId && { trackId: at.trackId }) };
     const id = e.dataTransfer.getData(ASSET_MIME);
@@ -283,7 +306,15 @@ export const Timeline = () => {
 
   const has = selection.length > 0;
   return (
-    <section className="timeline" aria-label="타임라인">
+    <section
+      className={`timeline${drop ? ' dropping' : ''}`}
+      aria-label="타임라인"
+      onDragOver={dragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
+      }}
+      onDrop={onDrop}
+    >
       <div className="tools">
         <button onClick={splitAtPlayhead} title="재생헤드에서 자르기 (S)">
           <Icon name="cut" size={16} />
@@ -331,9 +362,6 @@ export const Timeline = () => {
         className="lanes"
         ref={scroller}
         onScroll={measure}
-        onDragOver={dragOver}
-        onDragLeave={() => setDrop(null)}
-        onDrop={onDrop}
         onPointerDown={(e) => {
           if (e.button === 0 && (e.target as HTMLElement).closest('[data-lane]')) select([]);
         }}
@@ -370,6 +398,7 @@ export const Timeline = () => {
               </div>
             </div>
           ))}
+          {drop?.trackId === '' && <div className="snapline drop-at" style={{ left: HEAD + drop.start * zoom }} />}
           {snapAt !== null && <div className="snapline" style={{ left: HEAD + snapAt * zoom }} />}
           <Playhead zoom={zoom} viewLeft={view.left} onScrub={scrub} />
         </div>
