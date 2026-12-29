@@ -1,0 +1,54 @@
+{
+  "name": "cutly",
+  "productName": "Cutly",
+  "private": true,
+  "version": "0.1.0",
+  "description": "이미지 위에 GIF를 올려 편집하는 영상 편집기",
+  "author": "Cutly",
+  "type": "module",
+  "main": "main.js",
+  "scripts": {
+    "web": "npm --prefix .. run build",
+    "start": "npm run web && electron .",
+    "dist": "npm run web && electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "io.github.voisei.cutly",
+    "publish": null,
+    "productName": "Cutly",
+    "directories": {
+      "output": "release",
+      "buildResources": "."
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      {
+        "from": "../dist",
+        "to": "dist"
+      }
+    ],
+    "electronLanguages": [
+      "ko",
+      "en-US"
+    ],
+    "win": {
+      "icon": "icon.png",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Cutly-Setup-${version}.${ext}",
+      "shortcutName": "Cutly",
+      "createDesktopShortcut": "always",
+      "differentialPackage": false,
+      "include": "installer.nsh",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

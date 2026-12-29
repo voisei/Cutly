@@ -19,6 +19,21 @@ npm run dev
 
 배포용 파일은 `npm run build`로 `dist/`에 만들어지고, 아무 정적 호스팅에나 올리면 됩니다.
 
+## 윈도우 앱
+
+`desktop/`은 같은 편집기를 Electron으로 감싼 윈도우 앱입니다. 인터넷 없이 동작합니다. 먼저 위의 `npm install`을 한 뒤 `desktop` 폴더에서 실행합니다.
+
+```bash
+npm install
+```
+
+```bash
+npm run dist
+```
+
+설치 파일은 `desktop/release/Cutly-Setup-<버전>.exe`에 만들어집니다. 설치하지 않고 창만 띄워 보려면 `npm start`를 씁니다.
+코드 서명이 없어 처음 실행할 때 윈도우가 "알 수 없는 게시자" 경고를 띄웁니다.
+
 ## 할 수 있는 일
 
 - **가져오기**: 이미지, GIF, 움직이는 WebP·APNG, 영상, 음악. 끌어다 놓기와 붙여넣기 지원
@@ -45,6 +60,7 @@ npm run dev
 | `src/media` | 파일 해석, GIF 디코딩, 자동 저장, `.cutly` 파일 |
 | `src/engine` | `render.ts`가 한 프레임을 그리고, 미리보기(`player.ts`)와 내보내기(`export.ts`)가 함께 사용 |
 | `src/ui` | 화면 |
+| `desktop` | 윈도우 앱 창과 설치 파일 설정 |
 
 ```bash
 npm test
