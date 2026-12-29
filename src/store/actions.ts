@@ -1,10 +1,10 @@
 import { loadFont } from '../engine/text';
-import { naturalSize } from '../engine/render';
+import { boxAt, naturalSize } from '../engine/render';
 import { pause, seek, usePlayer } from '../engine/player';
 import { ImportError, loadMedia } from '../media/library';
 import { saveMedia } from '../media/storage';
 import { defaultText, initialDuration, makeClip, makeTrack, trackKindFor, uid } from '../model/factory';
-import { containScale, coverScale } from '../model/geometry';
+import { alignShift, bounds, containScale, coverScale, unionBounds, type AlignEdge } from '../model/geometry';
 import { applyTransform, transformAt } from '../model/keyframes';
 import {
   clipEnd,
@@ -276,6 +276,26 @@ export const fitClip = (id: string, mode: FitMode): void =>
     const k = mode === 'contain' ? containScale(size, canvas) : mode === 'cover' ? coverScale(size, canvas) : 1;
     return applyTransform(c, { position, scale: [k, k] }, now());
   });
+
+/** 하나만 골랐으면 화면에, 여러 개면 고른 것들끼리 맞춘다. 회전한 클립은 보이는 바깥 경계가 기준이다. */
+export const alignSelection = (edge: AlignEdge): void => {
+  const p = currentProject();
+  const locked = lockedIds(p);
+  const clips = selected(p).filter((c) => c.type !== 'audio' && !locked.has(c.trackId));
+  if (!clips.length) return toast('잠긴 트랙의 클립은 옮길 수 없습니다.');
+  const boxes = new Map(clips.map((c) => [c.id, bounds(boxAt(p, c, now()))]));
+  const area = clips.length > 1 ? unionBounds([...boxes.values()]) : { l: 0, t: 0, r: p.width, b: p.height };
+  commit(() => ({
+    ...p,
+    clips: p.clips.map((c) => {
+      const box = boxes.get(c.id);
+      if (!box) return c;
+      const d = alignShift(box, area, edge);
+      const [x, y] = transformAt(c, now()).position;
+      return { ...c, ...applyTransform(c, { position: [x + d.x, y + d.y] }, now()) };
+    }),
+  }));
+};
 
 /** 클립을 프로젝트 전체 길이로 늘린다. */
 export const stretchToProject = (id: string): void => {

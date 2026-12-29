@@ -155,6 +155,12 @@ input[type='checkbox'] {
 .row.four > button {
   padding: 0 4px;
 }
+.row.align > button {
+  padding: 0;
+}
+.row.align > button:nth-child(4) {
+  margin-left: 6px;
+}
 
 /* 전체 배치 */
 .app {
@@ -467,7 +473,7 @@ li:focus-within .acts button {
 }
 .inspector > .wide {
   width: auto;
-  margin: 0 14px;
+  margin: 14px;
 }
 .section {
   border-bottom: 1px solid var(--line);

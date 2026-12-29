@@ -53,6 +53,34 @@ export const bounds = (b: Box): { l: number; t: number; r: number; b: number } =
   return { l: b.cx - w, t: b.cy - h, r: b.cx + w, b: b.cy + h };
 };
 
+export type AlignEdge = 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom';
+export type Bounds = ReturnType<typeof bounds>;
+
+export const unionBounds = (list: Bounds[]): Bounds => ({
+  l: Math.min(...list.map((b) => b.l)),
+  t: Math.min(...list.map((b) => b.t)),
+  r: Math.max(...list.map((b) => b.r)),
+  b: Math.max(...list.map((b) => b.b)),
+});
+
+/** item을 area의 한쪽 끝이나 가운데에 맞추려면 옮겨야 하는 거리. 다른 축은 건드리지 않는다. */
+export const alignShift = (item: Bounds, area: Bounds, edge: AlignEdge): Vec => {
+  switch (edge) {
+    case 'left':
+      return { x: area.l - item.l, y: 0 };
+    case 'right':
+      return { x: area.r - item.r, y: 0 };
+    case 'centerX':
+      return { x: (area.l + area.r - item.l - item.r) / 2, y: 0 };
+    case 'top':
+      return { x: 0, y: area.t - item.t };
+    case 'bottom':
+      return { x: 0, y: area.b - item.b };
+    case 'centerY':
+      return { x: 0, y: (area.t + area.b - item.t - item.b) / 2 };
+  }
+};
+
 const MIN_PX = 4;
 
 /**

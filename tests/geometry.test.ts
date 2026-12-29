@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeClip } from '../src/model/factory';
-import { applyCrop, clipBox, hitBox, resizeBox, rotate, snapMove, type Box } from '../src/model/geometry';
+import { alignShift, applyCrop, bounds, clipBox, hitBox, resizeBox, rotate, snapMove, type Box } from '../src/model/geometry';
 import { applyTransform, sampleKeyframes, transformAt } from '../src/model/keyframes';
 
 const box: Box = { cx: 100, cy: 100, w: 80, h: 40, rot: 30 };
@@ -39,6 +39,28 @@ it('회전된 상자의 바깥은 클릭되지 않는다', () => {
 it('중앙과 가장자리에 붙는다', () => {
   const s = snapMove({ cx: 98, cy: 23, w: 40, h: 40, rot: 0 }, { w: 200, h: 200 }, 5);
   expect(s).toEqual({ dx: 2, dy: -3, guideX: 100, guideY: 0 });
+});
+
+describe('정렬', () => {
+  const area = { l: 0, t: 0, r: 400, b: 300 };
+  const moved = (b: Box, edge: Parameters<typeof alignShift>[2]) => {
+    const d = alignShift(bounds(b), area, edge);
+    return bounds({ ...b, cx: b.cx + d.x, cy: b.cy + d.y });
+  };
+  it('회전한 상자도 보이는 끝이 화면 끝에 닿는다', () => {
+    expect(moved(box, 'left').l).toBeCloseTo(0);
+    expect(moved(box, 'right').r).toBeCloseTo(400);
+    expect(moved(box, 'top').t).toBeCloseTo(0);
+    expect(moved(box, 'bottom').b).toBeCloseTo(300);
+    const x = moved(box, 'centerX');
+    expect((x.l + x.r) / 2).toBeCloseTo(200);
+    const y = moved(box, 'centerY');
+    expect((y.t + y.b) / 2).toBeCloseTo(150);
+  });
+  it('다른 축은 움직이지 않는다', () => {
+    expect(moved(box, 'left').t).toBeCloseTo(bounds(box).t);
+    expect(moved(box, 'top').l).toBeCloseTo(bounds(box).l);
+  });
 });
 
 it('잘라내도 남은 그림은 제자리에 있다', () => {

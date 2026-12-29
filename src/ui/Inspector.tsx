@@ -3,14 +3,14 @@ import { seek, usePlayer } from '../engine/player';
 import { naturalSize, supportsFilters } from '../engine/render';
 import { FONTS, loadFont } from '../engine/text';
 import { isBounded } from '../model/factory';
-import { applyCrop } from '../model/geometry';
+import { applyCrop, type AlignEdge } from '../model/geometry';
 import { applyTransform, keyframeIndexAt, transformAt, upsertKeyframe } from '../model/keyframes';
 import { findFreeStart, isActiveAt, trimEnd, withSpeed } from '../model/timeline';
 import type { AnimProp, BlendMode, Clip, Crop, Ease, Filters, Project, TextStyle, Transform } from '../model/types';
-import { deleteSelection, fitClip, moveLayer, resizeProject, stretchToProject } from '../store/actions';
+import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, stretchToProject } from '../store/actions';
 import { commit, patchClip, useEditor } from '../store/editor';
 import { Choice, Color, Num, Section, Slider } from './fields';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const sec = (v: number) => `${v.toFixed(1)}초`;
@@ -23,6 +23,11 @@ export const Inspector = () => {
     return (
       <div className="inspector">
         <p className="hint">{clips.length}개 클립을 선택했습니다. 함께 옮기거나 복제, 삭제할 수 있습니다.</p>
+        {clips.filter((c) => c.type !== 'audio').length > 1 && (
+          <Section title="서로 맞춰 정렬">
+            <AlignButtons />
+          </Section>
+        )}
         <button className="wide" onClick={() => deleteSelection()}>모두 삭제</button>
       </div>
     );
@@ -33,6 +38,25 @@ export const Inspector = () => {
     </div>
   );
 };
+
+const ALIGNS: [AlignEdge, IconName, string][] = [
+  ['left', 'alignLeft', '왼쪽 정렬'],
+  ['centerX', 'alignCenterX', '가로 가운데 정렬'],
+  ['right', 'alignRight', '오른쪽 정렬'],
+  ['top', 'alignTop', '위 정렬'],
+  ['centerY', 'alignCenterY', '세로 가운데 정렬'],
+  ['bottom', 'alignBottom', '아래 정렬'],
+];
+
+const AlignButtons = () => (
+  <div className="row align" role="group" aria-label="정렬">
+    {ALIGNS.map(([edge, icon, label]) => (
+      <button key={edge} title={label} aria-label={label} onClick={() => alignSelection(edge)}>
+        <Icon name={icon} />
+      </button>
+    ))}
+  </div>
+);
 
 const PRESETS: [string, number, number][] = [
   ['가로 16:9', 1920, 1080],
@@ -224,6 +248,7 @@ const Placement = ({ clip }: { clip: Clip }) => {
         <button onClick={() => fitClip(clip.id, 'actual')}>원본</button>
         <button onClick={() => fitClip(clip.id, 'center')}>가운데</button>
       </div>
+      <AlignButtons />
       <PropRow clip={clip} prop="position">
         <Num label="X" value={tr.position[0]} onChange={(x) => set({ position: [x, tr.position[1]] }, 'pos')} />
         <Num label="Y" value={tr.position[1]} onChange={(y) => set({ position: [tr.position[0], y] }, 'pos')} />

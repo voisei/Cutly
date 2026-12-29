@@ -31,6 +31,12 @@ const PATHS = {
   diamond: 'M12 5l7 7-7 7-7-7z',
   left: 'M14 6l-6 6 6 6',
   right: 'M10 6l6 6-6 6',
+  alignLeft: 'M4 3v18M8 6h12v4H8zM8 14h7v4H8z',
+  alignCenterX: 'M12 3v3M12 10v4M12 18v3M5 6h14v4H5zM8 14h8v4H8z',
+  alignRight: 'M20 3v18M4 6h12v4H4zM9 14h7v4H9z',
+  alignTop: 'M3 4h18M6 8h4v12H6zM14 8h4v7h-4z',
+  alignCenterY: 'M3 12h3M10 12h4M18 12h3M6 5h4v14H6zM14 8h4v8h-4z',
+  alignBottom: 'M3 20h18M6 4h4v12H6zM14 9h4v7h-4z',
   music: 'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
 } as const;
 
