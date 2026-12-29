@@ -3,11 +3,11 @@ import { seek, usePlayer } from '../engine/player';
 import { naturalSize, supportsFilters } from '../engine/render';
 import { FONTS, loadFont } from '../engine/text';
 import { isBounded } from '../model/factory';
-import { applyCrop, type AlignEdge } from '../model/geometry';
+import { applyCrop, isRatio, RATIOS, type AlignEdge } from '../model/geometry';
 import { applyTransform, keyframeIndexAt, transformAt, upsertKeyframe } from '../model/keyframes';
 import { findFreeStart, isActiveAt, trimEnd, withSpeed } from '../model/timeline';
 import type { AnimProp, BlendMode, Clip, Crop, Ease, Filters, Project, TextStyle, Transform } from '../model/types';
-import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, stretchToProject } from '../store/actions';
+import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, setRatio, stretchToProject } from '../store/actions';
 import { commit, patchClip, useEditor } from '../store/editor';
 import { Choice, Color, Num, Section, Slider } from './fields';
 import { Icon, type IconName } from './Icon';
@@ -58,25 +58,22 @@ const AlignButtons = () => (
   </div>
 );
 
-const PRESETS: [string, number, number][] = [
-  ['가로 16:9', 1920, 1080],
-  ['세로 9:16', 1080, 1920],
-  ['정사각 1:1', 1080, 1080],
-  ['피드 4:5', 1080, 1350],
-];
-
 const ProjectPanel = ({ project }: { project: Project }) => {
   const set = (patch: Partial<Project>, key: string | null = null) => commit((p) => ({ ...p, ...patch }), key);
   return (
     <>
-      <Section title="캔버스">
+      <Section title="화면 비율">
         <div className="presets">
-          {PRESETS.map(([name, w, h]) => (
-            <button key={name} className={project.width === w && project.height === h ? 'on' : ''} onClick={() => resizeProject(w, h)}>
-              <i style={{ aspectRatio: `${w}/${h}` }} />
-              {name}
-            </button>
-          ))}
+          {RATIOS.map(([a, b]) => {
+            const on = isRatio({ w: project.width, h: project.height }, [a, b]);
+            const k = 24 / Math.sqrt(a * b);
+            return (
+              <button key={`${a}:${b}`} className={on ? 'on' : ''} aria-pressed={on} onClick={() => setRatio(a, b)}>
+                <i style={{ width: a * k, height: b * k }} />
+                {a}:{b}
+              </button>
+            );
+          })}
         </div>
         <div className="pair">
           <Num label="너비" value={project.width} digits={0} min={16} max={4096} step={2} onChange={(w) => resizeProject(w, project.height)} />

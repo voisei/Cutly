@@ -81,6 +81,50 @@ export const alignShift = (item: Bounds, area: Bounds, edge: AlignEdge): Vec => 
   }
 };
 
+export const RATIOS: [number, number][] = [[16, 9], [9, 16], [1, 1], [2, 3], [3, 2], [4, 5], [3, 4], [4, 3]];
+
+/** 짧은 변이 1080인 화면 크기 */
+export const ratioSize = (a: number, b: number): Size => {
+  const k = 1080 / Math.min(a, b);
+  return { w: Math.round(a * k), h: Math.round(b * k) };
+};
+
+export const isRatio = (size: Size, [a, b]: [number, number]): boolean => Math.abs((size.w * b) / (size.h * a) - 1) < 0.005;
+
+/**
+ * 화면 크기가 바뀔 때 클립의 배율(k)과 위치를 정한다.
+ * 화면을 덮던 것은 계속 덮고, 한쪽에 꽉 맞던 것은 계속 꽉 맞춘다. 얹은 것은 크기를 지키되 넘치면 줄이고,
+ * 화면 끝에 붙어 있었으면 새 화면에서도 끝에 붙는다.
+ */
+export const reframe = (box: Box, from: Size, to: Size): { k: number; place: (v: Vec) => Vec } => {
+  const { l, t, r, b } = bounds(box);
+  const w = r - l;
+  const h = b - t;
+  const covers = Math.abs(box.rot % 90) < 0.01 && l <= 1 && t <= 1 && r >= from.w - 1 && b >= from.h - 1;
+  const filled = Math.max(w / from.w, h / from.h);
+  const fit = Math.min(to.w / w, to.h / h);
+  let k = Math.min(to.w, to.h) / Math.min(from.w, from.h);
+  if (covers) k = Math.max(to.w / w, to.h / h) * Math.min(w / from.w, h / from.h);
+  else if (Math.abs(filled - 1) < 0.01) k = fit;
+  else if (filled < 1) k = Math.min(k, fit * Math.max(0.92, filled));
+
+  const axis = (off: number, size: number, before: number, after: number): number => {
+    const slack = (before - size) / 2;
+    const next = (after - size * k) / 2;
+    if (covers ? slack > -0.5 : slack < before * 0.01) return off * k;
+    const edge = Math.abs(slack);
+    const newEdge = covers ? Math.abs(next) : Math.max(0, next);
+    return Math.abs(off) <= edge ? (off * newEdge) / edge : Math.sign(off) * (newEdge + (Math.abs(off) - edge) * k);
+  };
+  return {
+    k,
+    place: (v) => ({
+      x: to.w / 2 + axis(v.x - from.w / 2, w, from.w, to.w),
+      y: to.h / 2 + axis(v.y - from.h / 2, h, from.h, to.h),
+    }),
+  };
+};
+
 const MIN_PX = 4;
 
 /**

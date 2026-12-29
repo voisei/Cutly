@@ -455,8 +455,22 @@ li:focus-within .acts button {
 .play:hover:not(:disabled) {
   background: #fff;
 }
-.loop {
+.transport .end {
+  display: flex;
+  align-items: center;
   justify-self: end;
+  gap: 8px;
+}
+.ratio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.ratio select {
+  width: auto;
+  color: var(--ink);
 }
 .loop.on {
   color: var(--accent);
@@ -505,14 +519,8 @@ li:focus-within .acts button {
   gap: 5px;
 }
 .presets i {
-  height: 24px;
-  max-width: 34px;
   border: 1.5px solid currentColor;
   border-radius: 3px;
-}
-.presets button:first-child i {
-  height: 18px;
-  margin-block: 3px;
 }
 .pair {
   display: grid;
@@ -1130,6 +1138,7 @@ fieldset:disabled {
     padding: 0 10px;
   }
   .timecode span,
+  .ratio span,
   .keys .icon:first-child,
   .keys .icon:last-child {
     display: none;

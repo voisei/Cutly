@@ -4,7 +4,7 @@ import { pause, seek, usePlayer } from '../engine/player';
 import { ImportError, loadMedia } from '../media/library';
 import { saveMedia } from '../media/storage';
 import { defaultText, initialDuration, makeClip, makeTrack, trackKindFor, uid } from '../model/factory';
-import { alignShift, bounds, containScale, coverScale, unionBounds, type AlignEdge } from '../model/geometry';
+import { alignShift, bounds, containScale, coverScale, ratioSize, reframe, unionBounds, type AlignEdge } from '../model/geometry';
 import { applyTransform, transformAt } from '../model/keyframes';
 import {
   clipEnd,
@@ -81,7 +81,9 @@ export const addAsset = (assetId: string, where: Placement = {}): void => {
     const onTop = p.clips.some((c) => c.type !== 'audio' && overlaps(start, start + duration, c.start, clipEnd(c)));
     const fit = containScale(natural, canvas);
     if (adopt) scale = coverScale(natural, canvas);
-    else scale = onTop ? Math.min(1, fit * 0.5) : fit;
+    else if (onTop) scale = Math.min(1, fit * 0.5);
+    // 비율을 직접 골랐으면 사진과 영상은 그 화면을 꽉 채운다.
+    else scale = p.autoCanvas || asset.kind === 'gif' ? fit : coverScale(natural, canvas);
   }
   const clip = makeClip(asset.kind, '', start, duration, {
     assetId,
@@ -320,25 +322,36 @@ export const resizeProject = (width: number, height: number): void =>
     const w = evenDim(Math.min(4096, Math.max(16, width)));
     const h = evenDim(Math.min(4096, Math.max(16, height)));
     if (w === p.width && h === p.height) return p.autoCanvas ? { ...p, autoCanvas: false } : p;
-    const k = Math.min(w / p.width, h / p.height);
-    const pos = (v: number[]) => [w / 2 + (v[0] - p.width / 2) * k, h / 2 + (v[1] - p.height / 2) * k];
-    const size = (v: number[]) => v.map((n) => n * k);
     return {
       ...p,
       width: w,
       height: h,
       autoCanvas: false,
-      clips: p.clips.map((c) => ({
-        ...c,
-        transform: { ...c.transform, position: pos(c.transform.position), scale: size(c.transform.scale) },
-        keyframes: {
-          ...c.keyframes,
-          ...(c.keyframes.position && { position: c.keyframes.position.map((f) => ({ ...f, v: pos(f.v) })) }),
-          ...(c.keyframes.scale && { scale: c.keyframes.scale.map((f) => ({ ...f, v: size(f.v) })) }),
-        },
-      })),
+      clips: p.clips.map((c) => {
+        if (c.type === 'audio') return c;
+        const { k, place } = reframe(boxAt(p, c, c.start), { w: p.width, h: p.height }, { w, h });
+        const pos = ([x, y]: number[]) => {
+          const v = place({ x, y });
+          return [v.x, v.y];
+        };
+        const size = (v: number[]) => v.map((n) => n * k);
+        return {
+          ...c,
+          transform: { ...c.transform, position: pos(c.transform.position), scale: size(c.transform.scale) },
+          keyframes: {
+            ...c.keyframes,
+            ...(c.keyframes.position && { position: c.keyframes.position.map((f) => ({ ...f, v: pos(f.v) })) }),
+            ...(c.keyframes.scale && { scale: c.keyframes.scale.map((f) => ({ ...f, v: size(f.v) })) }),
+          },
+        };
+      }),
     };
   });
+
+export const setRatio = (a: number, b: number): void => {
+  const { w, h } = ratioSize(a, b);
+  resizeProject(w, h);
+};
 
 export const nudge = (dx: number, dy: number): void => {
   for (const c of selected(currentProject())) {

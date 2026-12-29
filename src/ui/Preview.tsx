@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent as RPointerEvent } from 'react';
 import { attachCanvas, pause, resizeCanvas, seek, stepFrames, togglePlay, usePlayer } from '../engine/player';
 import { boxAt } from '../engine/render';
-import { angleTo, hitBox, normalizeAngle, resizeBox, rotate, snapMove, type Box, type Vec } from '../model/geometry';
+import { angleTo, hitBox, isRatio, normalizeAngle, RATIOS, resizeBox, rotate, snapMove, type Box, type Vec } from '../model/geometry';
 import { applyTransform, transformAt } from '../model/keyframes';
 import { formatTime, isActiveAt, projectDuration, visibleClips } from '../model/timeline';
-import { addAsset, importFiles } from '../store/actions';
+import { addAsset, importFiles, setRatio } from '../store/actions';
 import { currentProject, endGesture, patchClip, select, toggleSelect, useEditor } from '../store/editor';
 import { ASSET_MIME, trackPointer } from './drag';
 import { Icon } from './Icon';
@@ -270,15 +270,42 @@ const Transport = () => {
           <Icon name="next" />
         </button>
       </div>
-      <button
-        className={`icon loop${loop ? ' on' : ''}`}
-        title="반복 재생"
-        aria-label="반복 재생"
-        aria-pressed={loop}
-        onClick={() => usePlayer.setState({ loop: !loop })}
-      >
-        <Icon name="loop" />
-      </button>
+      <div className="end">
+        <RatioPicker />
+        <button
+          className={`icon loop${loop ? ' on' : ''}`}
+          title="반복 재생"
+          aria-label="반복 재생"
+          aria-pressed={loop}
+          onClick={() => usePlayer.setState({ loop: !loop })}
+        >
+          <Icon name="loop" />
+        </button>
+      </div>
     </div>
+  );
+};
+
+const RatioPicker = () => {
+  const w = useEditor((s) => s.project.width);
+  const h = useEditor((s) => s.project.height);
+  const current = RATIOS.find((r) => isRatio({ w, h }, r));
+  return (
+    <label className="ratio" title="화면 비율">
+      <span>비율</span>
+      <select
+        aria-label="화면 비율"
+        value={current?.join(':') ?? ''}
+        onChange={(e) => {
+          const [a, b] = e.target.value.split(':').map(Number);
+          setRatio(a, b);
+          // 바로 스페이스로 재생할 수 있게 한다.
+          e.target.blur();
+        }}
+      >
+        {!current && <option value="" disabled>자유</option>}
+        {RATIOS.map((r) => <option key={r.join(':')}>{r.join(':')}</option>)}
+      </select>
+    </label>
   );
 };

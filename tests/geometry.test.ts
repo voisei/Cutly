@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeClip } from '../src/model/factory';
-import { alignShift, applyCrop, bounds, clipBox, hitBox, resizeBox, rotate, snapMove, type Box } from '../src/model/geometry';
+import { alignShift, applyCrop, bounds, clipBox, hitBox, isRatio, RATIOS, ratioSize, reframe, resizeBox, rotate, snapMove, type Box } from '../src/model/geometry';
 import { applyTransform, sampleKeyframes, transformAt } from '../src/model/keyframes';
 
 const box: Box = { cx: 100, cy: 100, w: 80, h: 40, rot: 30 };
@@ -39,6 +39,54 @@ it('회전된 상자의 바깥은 클릭되지 않는다', () => {
 it('중앙과 가장자리에 붙는다', () => {
   const s = snapMove({ cx: 98, cy: 23, w: 40, h: 40, rot: 0 }, { w: 200, h: 200 }, 5);
   expect(s).toEqual({ dx: 2, dy: -3, guideX: 100, guideY: 0 });
+});
+
+describe('화면 비율 바꾸기', () => {
+  const wide = { w: 1920, h: 1080 };
+  const apply = (b: Box, from: { w: number; h: number }, to: { w: number; h: number }): Box => {
+    const { k, place } = reframe(b, from, to);
+    const c = place({ x: b.cx, y: b.cy });
+    return { ...b, cx: c.x, cy: c.y, w: b.w * k, h: b.h * k };
+  };
+  const all = RATIOS.map(([a, b]) => ratioSize(a, b));
+
+  it('고른 비율이 정확히 나온다', () => {
+    expect(ratioSize(2, 3)).toEqual({ w: 1080, h: 1620 });
+    RATIOS.forEach((r, i) => expect(isRatio(all[i], r)).toBe(true));
+    all.forEach((s) => expect([s.w % 2, s.h % 2]).toEqual([0, 0]));
+  });
+  it('화면을 덮던 배경은 어떤 비율을 거쳐도 빈틈이 없고, 돌아오면 원래대로다', () => {
+    const bg: Box = { cx: 1000, cy: 540, w: 2200, h: 1237.5, rot: 0 };
+    let b = bg;
+    let size = wide;
+    for (const to of [...all, wide]) {
+      b = apply(b, size, to);
+      size = to;
+      const e = bounds(b);
+      expect(e.l).toBeLessThanOrEqual(1e-6);
+      expect(e.t).toBeLessThanOrEqual(1e-6);
+      expect(e.r).toBeGreaterThanOrEqual(to.w - 1e-6);
+      expect(e.b).toBeGreaterThanOrEqual(to.h - 1e-6);
+    }
+    expect(b.w).toBeCloseTo(bg.w);
+    expect(b.cx).toBeCloseTo(bg.cx);
+  });
+  it('얹은 클립은 화면 밖으로 나가지 않고 붙어 있던 끝을 지킨다', () => {
+    for (const to of all) {
+      const corner = bounds(apply({ cx: 1770, cy: 930, w: 300, h: 300, rot: 0 }, wide, to));
+      expect(corner.r).toBeCloseTo(to.w);
+      expect(corner.b).toBeCloseTo(to.h);
+      const text = bounds(apply({ cx: 960, cy: 900, w: 1500, h: 160, rot: 0 }, wide, to));
+      expect(text.l).toBeGreaterThan(0);
+      expect(text.r).toBeLessThan(to.w);
+    }
+  });
+  it('비율을 여러 번 오가도 얹은 클립이 점점 작아지지 않는다', () => {
+    let b: Box = { cx: 500, cy: 300, w: 400, h: 400, rot: 0 };
+    for (let i = 0; i < 5; i++) b = apply(apply(b, wide, all[1]), all[1], wide);
+    expect(b.w).toBeCloseTo(400);
+    expect(b.cx).toBeCloseTo(500);
+  });
 });
 
 describe('정렬', () => {
