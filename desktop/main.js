@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, Menu, net, protocol, session } from 'electron';
+import { app, BrowserWindow, Menu, net, protocol } from 'electron';
 
 const DIST = path.join(import.meta.dirname, app.isPackaged ? 'dist' : '../dist');
 const ORIGIN = 'cutly://app';
@@ -78,10 +78,13 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   // 기본 메뉴의 새로고침 단축키가 작업 화면을 날리지 않도록 메뉴를 없앤다.
   Menu.setApplicationMenu(null);
+  // 켜 두면 맞춤법 사전을 인터넷에서 내려받는다. 세션이 생긴 뒤에 끄면 이미 요청이 나간 뒤다.
+  app.on('session-created', (session) => {
+    session.setSpellCheckerLanguages([]);
+    session.setSpellCheckerEnabled(false);
+  });
   void app.whenReady().then(() => {
     protocol.handle('cutly', serve);
-    // 켜 두면 맞춤법 사전을 인터넷에서 내려받는다.
-    session.defaultSession.setSpellCheckerEnabled(false);
     createWindow();
   });
 }

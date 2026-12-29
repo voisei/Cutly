@@ -32,6 +32,7 @@ npm run dist
 ```
 
 설치 파일은 `desktop/release/Cutly-Setup-<버전>.exe`에 만들어집니다. 설치하지 않고 창만 띄워 보려면 `npm start`를 씁니다.
+저장소에 푸시하면 GitHub Actions가 윈도우에서 설치 파일을 만들고, 설치해 켜 본 뒤(`desktop/smoke.mjs`) 실행 결과 페이지의 **Artifacts**에 `Cutly-Setup`으로 올립니다. 받으려면 GitHub 로그인이 필요하고 90일 뒤 지워집니다.
 코드 서명이 없어 처음 실행할 때 윈도우가 "알 수 없는 게시자" 경고를 띄웁니다.
 
 ## 할 수 있는 일
