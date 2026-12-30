@@ -8,6 +8,7 @@ import {
   jumpToEdge,
   nudge,
   pasteClips,
+  pasteLook,
   splitAtPlayhead,
 } from '../store/actions';
 import { currentProject, endGesture, redo, select, undo, useEditor } from '../store/editor';
@@ -39,6 +40,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
     if (e.code === 'KeyY') return run(redo);
     if (e.code === 'KeyD') return run(duplicateSelection);
     if (e.code === 'KeyC') return copySelection();
+    if (e.code === 'KeyV' && e.shiftKey) return run(pasteLook);
     if (e.code === 'KeyA') return run(() => select(currentProject().clips.map((c) => c.id)));
     if (e.code === 'KeyB') return run(splitAtPlayhead);
     return;

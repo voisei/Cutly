@@ -1,25 +1,45 @@
 import { loadFont } from '../engine/text';
 import { boxAt, naturalSize } from '../engine/render';
-import { pause, seek, usePlayer } from '../engine/player';
-import { ImportError, loadMedia } from '../media/library';
-import { saveMedia } from '../media/storage';
-import { defaultText, initialDuration, makeClip, makeTrack, trackKindFor, uid } from '../model/factory';
+import { pause, playRange, seek, usePlayer } from '../engine/player';
+import { fontIdFor, fontLabel, isFontFile, registerFont } from '../engine/fonts';
+import { grabFrame, ImportError, loadMedia } from '../media/library';
+import { saveFont, saveMedia } from '../media/storage';
+import { LOOKS, NO_FILTERS, NO_FX } from '../model/catalog';
+import { defaultText, initialDuration, isPlaced, makeClip, makeTrack, trackKindFor, uid } from '../model/factory';
 import { alignShift, bounds, containScale, coverScale, ratioSize, reframe, unionBounds, type AlignEdge } from '../model/geometry';
 import { applyTransform, transformAt } from '../model/keyframes';
+import { parseSubtitles } from '../model/subtitles';
 import {
+  canMix,
   clipEnd,
   findFreeStart,
   isActiveAt,
   isFree,
+  liveOf,
   overlaps,
   pickTrack,
   projectDuration,
   snapToFrame,
+  sourceTime,
   splitClip,
+  touches,
   withDuration,
 } from '../model/timeline';
-import type { Asset, Clip, Project, Track, TrackKind, Transform } from '../model/types';
-import { commit, currentProject, patchClip, select, toast, useEditor } from './editor';
+import type {
+  Anim,
+  Asset,
+  Clip,
+  Frame,
+  FrameShape,
+  Project,
+  TextStyle,
+  Track,
+  TrackKind,
+  Transform,
+  Transition,
+  TransitionType,
+} from '../model/types';
+import { commit, currentProject, patchClip, select, selectSeam, toast, useEditor } from './editor';
 
 const now = (): number => usePlayer.getState().time;
 const selected = (p: Project): Clip[] => {
@@ -125,6 +145,14 @@ export const importFiles = async (files: Iterable<File>, where?: Placement): Pro
   // 배경이 될 사진과 영상을 먼저 놓아야 GIF가 그 위에 올라간다.
   const ordered = [...files].sort((a, b) => Number(isGifFile(a)) - Number(isGifFile(b)));
   for (const file of ordered) {
+    if (isFontFile(file.name)) {
+      await addFont(file);
+      continue;
+    }
+    if (/\.(srt|vtt)$/i.test(file.name)) {
+      addSubtitles(await file.text(), file.name);
+      continue;
+    }
     let asset: Asset;
     const slow = setTimeout(() => toast(`${file.name} 불러오는 중…`), 400);
     try {
@@ -164,18 +192,96 @@ export const removeAsset = (id: string): void => {
   select(useEditor.getState().selection.filter((s) => p.clips.some((c) => c.id === s)));
 };
 
-export const addText = (): void => {
+/** 글꼴 파일을 등록하고, 고른 글자가 있으면 바로 적용한다. */
+export const addFont = async (file: File): Promise<string | null> => {
+  const id = fontIdFor(file.name);
+  try {
+    await registerFont(id, file);
+  } catch (e) {
+    console.error(e);
+    toast(`${file.name}: 글꼴 파일을 읽을 수 없습니다.`, true);
+    return null;
+  }
+  await saveFont(id, file).catch((e) => console.warn(e));
+  const texts = new Set(selected(currentProject()).filter((c) => c.text).map((c) => c.id));
+  if (texts.size) commit((p) => ({ ...p, clips: p.clips.map((c) => (texts.has(c.id) ? { ...c, text: { ...c.text!, font: id } } : c)) }));
+  toast(`'${fontLabel(id)}' 글꼴을 넣었습니다.`);
+  return id;
+};
+
+/** 자막 파일의 문장마다 글자 클립을 만들어 새 트랙에 놓는다. */
+const addSubtitles = (source: string, name: string): void => {
+  const cues = parseSubtitles(source);
+  if (!cues.length) return toast(`${name}: 자막을 찾을 수 없습니다.`, true);
+  const p = currentProject();
+  const track = makeTrack('visual');
+  const size = Math.round(Math.min(p.width, p.height) / 15);
+  let end = 0;
+  const clips = cues.flatMap((cue) => {
+    const start = Math.max(end, cue.start);
+    if (cue.end - start < 0.05) return [];
+    end = cue.end;
+    return makeClip('text', track.id, start, cue.end - start, {
+      text: { ...defaultText(), content: cue.text, font: 'Noto Sans KR', bold: true, size, strokeWidth: size * 0.07 },
+      transform: { position: [p.width / 2, p.height * 0.88], scale: [1, 1], rotation: [0], opacity: [1] },
+    });
+  });
+  commit(() => ({ ...p, tracks: [track, ...p.tracks], clips: [...p.clips, ...clips] }));
+  select(clips.map((c) => c.id));
+  toast(`자막 ${clips.length}개를 넣었습니다.`);
+};
+
+/** 재생헤드 자리에 새로 만든 클립을 얹는다. */
+const addMade = (make: (p: Project, start: number, duration: number) => Clip): Clip => {
   const p = currentProject();
   const start = snapToFrame(now(), p.fps);
-  const text = { ...defaultText(), size: Math.round(Math.min(p.width, p.height) / 9) };
-  const clip = makeClip('text', '', start, overlayDuration(p, start, 5), {
-    text,
-    transform: { position: [p.width / 2, p.height * 0.8], scale: [1, 1], rotation: [0], opacity: [1] },
-  });
-  const done = place(p, clip, {});
+  const done = place(p, make(p, start, overlayDuration(p, start, 5)), {});
   commit(() => done.project);
   select([done.clip.id]);
-  void loadFont(text);
+  return done.clip;
+};
+
+export const addText = (style: Partial<TextStyle> = {}): void => {
+  const clip = addMade((p, start, duration) => {
+    const unit = Math.min(p.width, p.height) / 9;
+    const text = { ...defaultText(), ...style, size: Math.round(unit) };
+    text.strokeWidth = Math.round((style.strokeWidth ?? 0) * unit);
+    return makeClip('text', '', start, duration, {
+      text,
+      transform: { position: [p.width / 2, p.height * 0.8], scale: [1, 1], rotation: [0], opacity: [1] },
+    });
+  });
+  void loadFont(clip.text!);
+};
+
+export const addShape = (shape: FrameShape): void =>
+  void addMade((p, start, duration) => {
+    const side = Math.round(Math.min(p.width, p.height) * 0.4);
+    return makeClip('shape', '', start, duration, {
+      fill: { w: shape === 'rect' || shape === 'bubble' || shape === 'arrow' ? Math.round(side * 1.5) : side, h: side, color: '#ff6b4a', color2: null },
+      frame: { ...makeClip('shape', '', 0, 1).frame, shape },
+      transform: { position: [p.width / 2, p.height / 2], scale: [1, 1], rotation: [0], opacity: [1] },
+    });
+  });
+
+/** 화면을 가득 채우는 색 배경 */
+export const addBackdrop = (color: string, color2: string | null): void =>
+  void addMade((p, start, duration) =>
+    makeClip('shape', '', start, duration, {
+      fill: { w: p.width, h: p.height, color, color2 },
+      transform: { position: [p.width / 2, p.height / 2], scale: [1, 1], rotation: [0], opacity: [1] },
+    }),
+  );
+
+/** 아래에 있는 모든 화면에 한꺼번에 효과를 거는 레이어 */
+export const addAdjustment = (): void => {
+  const p = currentProject();
+  const end = projectDuration(p);
+  if (end <= 0) return toast('먼저 이미지나 영상을 넣어 주세요.');
+  const track = makeTrack('visual');
+  const clip = makeClip('adjust', track.id, 0, end);
+  commit(() => ({ ...p, tracks: [track, ...p.tracks], clips: [...p.clips, clip] }));
+  select([clip.id]);
 };
 
 const lockedIds = (p: Project): Set<string> => new Set(p.tracks.filter((t) => t.locked).map((t) => t.id));
@@ -211,8 +317,138 @@ export const splitAtPlayhead = (): void => {
   select(made);
 };
 
+const patchSelected = (patch: (c: Clip, p: Project) => Partial<Clip>, key: string | null = null): number => {
+  const p = currentProject();
+  const locked = lockedIds(p);
+  const ids = new Set(selected(p).filter((c) => !locked.has(c.trackId)).map((c) => c.id));
+  if (ids.size) commit(() => ({ ...p, clips: p.clips.map((c) => (ids.has(c.id) ? { ...c, ...patch(c, p) } : c)) }), key);
+  return ids.size;
+};
+
+/** 필터를 고른 클립 모두에 적용한다. 고른 것이 없으면 재생헤드 아래의 맨 밑 장면에. */
+export const applyLook = (id: string): void => {
+  const look = LOOKS.find((l) => l.id === id)!;
+  if (!selected(currentProject()).some((c) => c.type !== 'audio')) {
+    const p = currentProject();
+    const scene = p.clips
+      .filter((c) => c.type !== 'audio' && isActiveAt(c, now()))
+      .sort((a, b) => p.tracks.findIndex((t) => t.id === b.trackId) - p.tracks.findIndex((t) => t.id === a.trackId))[0];
+    if (!scene) return toast('필터를 적용할 클립을 먼저 선택해 주세요.');
+    select([scene.id]);
+  }
+  patchSelected((c) => (c.type === 'audio' ? {} : { filters: { ...NO_FILTERS, ...look.filters }, fx: { ...NO_FX, key: c.fx.key, ...look.fx } }));
+};
+
+export const setFrame = (patch: Partial<Frame>, key: string | null = null): void =>
+  void patchSelected((c) => ({ frame: { ...c.frame, ...patch } }), key);
+
+/** 등장·퇴장·반복 움직임을 바꾸고 그 부분을 재생해 보여 준다. */
+export const setAnim = (which: 'animIn' | 'animOut', anim: Anim | null, show = true): void => {
+  if (!patchSelected(() => ({ [which]: anim }), show ? null : which) || !anim || !show) return;
+  const c = selected(currentProject())[0];
+  if (which === 'animIn') playRange(c.start, c.start + anim.duration + 0.4);
+  else playRange(Math.max(c.start, clipEnd(c) - anim.duration - 0.4), clipEnd(c));
+};
+
+/** 앞뒤가 붙어 있어 전환을 넣을 수 있는 경계들(뒤쪽 클립) */
+export const seamsOf = (p: Project): Clip[] => {
+  const locked = lockedIds(p);
+  return p.clips.filter((b) => !locked.has(b.trackId) && p.clips.some((a) => canMix(p, a, b)));
+};
+
+/** 고른 경계, 고른 클립의 가장 가까운 경계, 재생헤드에서 가장 가까운 경계 순으로 고른다. */
+const targetSeams = (p: Project): Clip[] => {
+  const all = seamsOf(p);
+  const { seam } = useEditor.getState();
+  const chosen = all.find((c) => c.id === seam);
+  if (chosen) return [chosen];
+  const picked = selected(p);
+  const near = (list: Clip[]) => [...list].sort((a, b) => Math.abs(a.start - now()) - Math.abs(b.start - now())).slice(0, 1);
+  if (picked.length > 1) return all.filter((b) => picked.includes(b) && picked.some((a) => canMix(p, a, b)));
+  if (picked.length === 1) return near(all.filter((b) => b === picked[0] || canMix(p, picked[0], b)));
+  return near(all.filter((c) => c.type !== 'audio'));
+};
+
+const DEFAULT_TRANSITION = 0.8;
+
+const showSeam = (id: string): void => {
+  const p = currentProject();
+  const { head } = liveOf(p, p.clips.find((c) => c.id === id)!);
+  if (head) playRange(Math.max(0, head.from - 0.25), head.to + 0.25);
+};
+
+export const applyTransition = (type: TransitionType, seamId?: string): void => {
+  const p = currentProject();
+  const seams = seamId ? seamsOf(p).filter((c) => c.id === seamId) : targetSeams(p);
+  if (!seams.length) return toast('전환은 같은 줄에 붙어 있는 두 클립 사이에 들어갑니다. 하나뿐이면 속성의 등장·퇴장을 써 보세요.');
+  const ids = new Set(seams.map((c) => c.id));
+  commit(() => ({
+    ...p,
+    clips: p.clips.map((c) => (ids.has(c.id) ? { ...c, transition: { type, duration: c.transition?.duration ?? DEFAULT_TRANSITION } } : c)),
+  }));
+  if (seams.length === 1) selectSeam(seams[0].id);
+  showSeam(seams[0].id);
+};
+
+export const patchTransition = (id: string, patch: Partial<Transition>): void =>
+  patchClip(id, (c) => (c.transition ? { transition: { ...c.transition, ...patch } } : {}), 'transition');
+
+export const removeTransition = (id: string): void => patchClip(id, () => ({ transition: null }));
+
+/** 이 전환을 이어진 모든 경계에 똑같이 넣는다. */
+export const spreadTransition = (id: string): void => {
+  const p = currentProject();
+  const from = p.clips.find((c) => c.id === id);
+  if (!from?.transition) return;
+  const ids = new Set(seamsOf(p).filter((c) => (c.type === 'audio') === (from.type === 'audio')).map((c) => c.id));
+  commit(() => ({ ...p, clips: p.clips.map((c) => (ids.has(c.id) ? { ...c, transition: { ...from.transition! } } : c)) }));
+  toast(`경계 ${ids.size}곳에 넣었습니다.`);
+};
+
+const FREEZE = 2;
+
+/** 재생헤드의 장면을 멈춘 그림으로 끼워 넣고 뒤를 그만큼 민다. */
+export const freezeFrame = async (id: string): Promise<void> => {
+  const c = currentProject().clips.find((x) => x.id === id);
+  const t = snapToFrame(now(), currentProject().fps);
+  if (!c || !isActiveAt(c, t)) return toast('재생헤드를 클립 안에 놓아 주세요.');
+  const name = currentProject().assets.find((a) => a.id === c.assetId)?.name ?? '';
+  let asset: Asset;
+  try {
+    const blob = await grabFrame(c, sourceTime(c, t));
+    asset = await loadMedia(blob, `정지 화면 ${name.replace(/\.[^.]+$/, '')}.png`);
+    saveMedia(asset.id, blob).catch((e) => console.warn(e));
+  } catch (e) {
+    console.error(e);
+    return toast('이 장면을 그림으로 가져오지 못했습니다.', true);
+  }
+  const parts = splitClip(c, t, uid());
+  const still = makeClip('image', c.trackId, t, FREEZE, {
+    ...structuredClone({ crop: c.crop, filters: c.filters, fx: c.fx, frame: c.frame, blend: c.blend }),
+    assetId: asset.id,
+    flipX: c.flipX,
+    flipY: c.flipY,
+    transform: transformAt(c, t),
+  });
+  commit((p) => ({
+    ...p,
+    assets: [...p.assets, asset],
+    clips: [
+      ...p.clips.flatMap((x) => {
+        if (x.trackId !== c.trackId) return [x];
+        if (x.id === c.id) return parts ? [parts[0], { ...parts[1], start: t + FREEZE }] : [t - c.start < c.duration / 2 ? { ...x, start: x.start + FREEZE } : x];
+        return [x.start >= clipEnd(c) - 1e-4 ? { ...x, start: x.start + FREEZE } : x];
+      }),
+      parts ? still : { ...still, start: t - c.start < c.duration / 2 ? c.start : clipEnd(c) },
+    ],
+  }));
+  select([still.id]);
+};
+
 export const deleteSelection = (ripple = false): void => {
   const p = currentProject();
+  const { seam } = useEditor.getState();
+  if (seam) return removeTransition(seam);
   const locked = lockedIds(p);
   const gone = selected(p).filter((c) => !locked.has(c.trackId));
   if (!gone.length) return;
@@ -241,14 +477,24 @@ const insertCopies = (source: Clip[], shift: number): void => {
   for (const c of source) {
     if (c.assetId && !p.assets.some((a) => a.id === c.assetId)) continue;
     const start = Math.max(0, c.start + shift);
+    // 앞 클립도 함께 복사한 경우에만 전환을 가져간다.
+    const joined = source.some((o) => o.trackId === c.trackId && o.start < c.start && touches(p, o, c));
     const sameTrack = p.tracks.some((t) => t.id === c.trackId && !t.locked) && isFree(p, c.trackId, start, c.duration);
-    const done = place(p, { ...c, id: uid(), start }, sameTrack ? { trackId: c.trackId } : {});
+    const done = place(p, { ...c, id: uid(), start, transition: joined ? c.transition : null }, sameTrack ? { trackId: c.trackId } : {});
     p = done.project;
     ids.push(done.clip.id);
   }
   if (!ids.length) return;
   commit(() => p);
   select(ids);
+};
+
+/** 복사한 클립의 색·효과·모양·움직임만 고른 클립들에 입힌다. */
+export const pasteLook = (): void => {
+  const from = clipboard[0];
+  if (!from) return toast('먼저 효과를 가져올 클립을 Ctrl+C로 복사해 주세요.');
+  const { filters, fx, frame, animIn, animOut, animLoop, blend } = from;
+  patchSelected(() => ({ filters, fx, frame, animIn, animOut, animLoop, blend }));
 };
 
 export const pasteClips = (): boolean => {
@@ -322,7 +568,7 @@ export const fitClip = (id: string, mode: FitMode): void =>
 export const alignSelection = (edge: AlignEdge): void => {
   const p = currentProject();
   const locked = lockedIds(p);
-  const clips = selected(p).filter((c) => c.type !== 'audio' && !locked.has(c.trackId));
+  const clips = selected(p).filter((c) => isPlaced(c.type) && !locked.has(c.trackId));
   if (!clips.length) return toast('잠긴 트랙의 클립은 옮길 수 없습니다.');
   const boxes = new Map(clips.map((c) => [c.id, bounds(boxAt(p, c, now()))]));
   const area = clips.length > 1 ? unionBounds([...boxes.values()]) : { l: 0, t: 0, r: p.width, b: p.height };
@@ -367,7 +613,7 @@ export const resizeProject = (width: number, height: number): void =>
       height: h,
       autoCanvas: false,
       clips: p.clips.map((c) => {
-        if (c.type === 'audio') return c;
+        if (!isPlaced(c.type)) return c;
         const { k, place } = reframe(boxAt(p, c, c.start), { w: p.width, h: p.height }, { w, h });
         const pos = ([x, y]: number[]) => {
           const v = place({ x, y });
@@ -394,7 +640,7 @@ export const setRatio = (a: number, b: number): void => {
 
 export const nudge = (dx: number, dy: number): void => {
   for (const c of selected(currentProject())) {
-    if (c.type === 'audio') continue;
+    if (!isPlaced(c.type)) continue;
     const [x, y] = transformAt(c, now()).position;
     setTransform(c.id, { position: [x + dx, y + dy] }, 'nudge');
   }

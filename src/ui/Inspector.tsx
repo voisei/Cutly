@@ -1,15 +1,18 @@
 import type { ReactNode } from 'react';
 import { seek, usePlayer } from '../engine/player';
 import { naturalSize, supportsFilters } from '../engine/render';
-import { FONTS, loadFont } from '../engine/text';
-import { isBounded } from '../model/factory';
+import { loadFont } from '../engine/text';
+import { NO_FILTERS, NO_FX } from '../model/catalog';
+import { isBounded, isPlaced } from '../model/factory';
 import { applyCrop, isRatio, RATIOS, type AlignEdge } from '../model/geometry';
 import { applyTransform, keyframeIndexAt, transformAt, upsertKeyframe } from '../model/keyframes';
 import { findFreeStart, isActiveAt, withSpeed } from '../model/timeline';
-import type { AnimProp, BlendMode, Clip, Crop, Ease, Filters, Project, TextStyle, Transform } from '../model/types';
-import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, setDuration, setRatio, stretchToProject } from '../store/actions';
+import type { AnimProp, BlendMode, Clip, Crop, Ease, Fill, Filters, Project, TextStyle, Transform } from '../model/types';
+import { alignSelection, deleteSelection, fitClip, freezeFrame, moveLayer, resizeProject, setDuration, setRatio, stretchToProject } from '../store/actions';
 import { commit, patchClip, useEditor } from '../store/editor';
+import { AnimSection, FrameSection, FxSliders, KeySection, SeamPanel } from './EffectPanels';
 import { Choice, Color, Num, Section, Slider } from './fields';
+import { FontPicker } from './FontPicker';
 import { Icon, type IconName } from './Icon';
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -18,15 +21,27 @@ const sec = (v: number) => `${v.toFixed(1)}초`;
 export const Inspector = () => {
   const project = useEditor((s) => s.project);
   const selection = useEditor((s) => s.selection);
+  const seam = useEditor((s) => s.project.clips.find((c) => c.id === s.seam));
   const clips = project.clips.filter((c) => selection.includes(c.id));
+  if (seam) {
+    return (
+      <div className="inspector">
+        <SeamPanel key={seam.id} project={project} clip={seam} />
+      </div>
+    );
+  }
   if (clips.length > 1) {
     return (
       <div className="inspector">
         <p className="hint">{clips.length}개 클립을 선택했습니다. 함께 옮기거나 복제, 삭제할 수 있습니다.</p>
-        {clips.filter((c) => c.type !== 'audio').length > 1 && (
-          <Section title="서로 맞춰 정렬">
-            <AlignButtons />
-          </Section>
+        {clips.filter((c) => isPlaced(c.type)).length > 1 && (
+          <>
+            <Section title="서로 맞춰 정렬">
+              <AlignButtons />
+            </Section>
+            <AnimSection clip={clips.find((c) => isPlaced(c.type))!} />
+            <FrameSection clip={clips.find((c) => isPlaced(c.type))!} />
+          </>
         )}
         <button className="wide" onClick={() => deleteSelection()}>모두 삭제</button>
       </div>
@@ -120,6 +135,7 @@ const BLENDS: [BlendMode, string][] = [
 
 const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
   const visual = clip.type !== 'audio';
+  const placed = isPlaced(clip.type);
   const asset = project.assets.find((a) => a.id === clip.assetId);
   const set = (patch: Partial<Clip>, key: string | null = null) => patchClip(clip.id, () => patch, key);
   const crop = (patch: Partial<Crop>) =>
@@ -139,6 +155,8 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
   return (
     <>
       {clip.text && <TextPanel clip={clip} text={clip.text} />}
+      {clip.fill && <FillPanel clip={clip} fill={clip.fill} />}
+      {clip.type === 'adjust' && <p className="hint">아래에 있는 모든 장면에 효과를 겁니다. 왼쪽 ‘필터’에서 고르거나 아래 ‘색과 효과’를 조절하세요.</p>}
       {clip.type === 'gif' && (
         <Section title="GIF 재생">
           <Choice
@@ -155,7 +173,8 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
           <button className="wide" onClick={() => stretchToProject(clip.id)}>전체 길이에 맞추기</button>
         </Section>
       )}
-      {visual && <Placement clip={clip} />}
+      {placed && <Placement clip={clip} />}
+      {placed && <AnimSection clip={clip} />}
       <Section title="시간">
         <div className="pair">
           <Num
@@ -182,6 +201,11 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
         )}
         <Slider label="페이드 인" value={clip.fadeIn} min={0} max={Math.min(5, clip.duration)} step={0.1} reset={0} format={sec} onChange={(fadeIn) => set({ fadeIn }, 'fade')} />
         <Slider label="페이드 아웃" value={clip.fadeOut} min={0} max={Math.min(5, clip.duration)} step={0.1} reset={0} format={sec} onChange={(fadeOut) => set({ fadeOut }, 'fade')} />
+        {(clip.type === 'video' || clip.type === 'gif') && (
+          <button className="wide" onClick={() => void freezeFrame(clip.id)} title="재생헤드가 있는 장면을 2초 동안 멈춥니다">
+            이 장면에서 멈추기 (정지 화면)
+          </button>
+        )}
         {asset?.hasAudio && (
           <Slider label="음량" value={clip.volume} min={0} max={1} step={0.01} reset={1} format={pct} onChange={(volume) => set({ volume }, 'volume')} />
         )}
@@ -200,7 +224,9 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
           </div>
         </Section>
       )}
-      {visual && clip.type !== 'text' && (
+      {placed && <FrameSection clip={clip} />}
+      {asset && placed && <KeySection clip={clip} />}
+      {asset && placed && (
         <Section title="자르기" open={!!cropped}>
           {([['l', '왼쪽'], ['r', '오른쪽'], ['t', '위'], ['b', '아래']] as const).map(([k, name]) => (
             <Slider key={k} label={name} value={clip.crop[k]} min={0} max={0.9} step={0.005} reset={0} format={pct} onChange={(v) => crop({ [k]: v })} />
@@ -208,7 +234,7 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
         </Section>
       )}
       {visual && (
-        <Section title="색 보정" open={false}>
+        <Section title="색과 효과" open={clip.type === 'adjust'}>
           {supportsFilters ? (
             <>
               <Slider label="밝기" value={clip.filters.brightness} min={0} max={2} step={0.01} reset={1} format={pct} onChange={(brightness) => filter({ brightness })} />
@@ -220,6 +246,8 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
           ) : (
             <p className="hint">이 브라우저는 색 보정을 지원하지 않습니다. Chrome, Edge, Firefox에서 쓸 수 있습니다.</p>
           )}
+          <FxSliders clip={clip} />
+          <button className="wide" onClick={() => patchClip(clip.id, (c) => ({ filters: { ...NO_FILTERS }, fx: { ...NO_FX, key: c.fx.key } }))}>효과 모두 지우기</button>
         </Section>
       )}
     </>
@@ -386,13 +414,12 @@ const TextPanel = ({ clip, text }: { clip: Clip; text: TextStyle }) => {
         onFocus={() => !isActiveAt(clip, usePlayer.getState().time) && seek(clip.start)}
         onChange={(e) => set({ content: e.target.value }, 'text')}
       />
-      <label className="field">
-        글꼴
-        <select value={text.font} onChange={(e) => set({ font: e.target.value })}>
-          {FONTS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-        </select>
-      </label>
+      <FontPicker value={text.font} onChange={(font) => set({ font })} />
       <Slider label="글자 크기" value={text.size} min={8} max={400} step={1} reset={72} format={(v) => `${v}px`} onChange={(size) => set({ size }, 'text-size')} />
+      <Slider label="자간" value={text.letterSpacing} min={-0.1} max={0.8} step={0.01} reset={0} format={pct} onChange={(letterSpacing) => set({ letterSpacing }, 'text-size')} />
+      {text.content.includes('\n') && (
+        <Slider label="줄 간격" value={text.lineHeight} min={0.8} max={2.5} step={0.05} reset={1.25} format={(v) => v.toFixed(2)} onChange={(lineHeight) => set({ lineHeight }, 'text-size')} />
+      )}
       <div className="row">
         <Choice label="정렬" value={text.align} options={[['left', '왼쪽'], ['center', '가운데'], ['right', '오른쪽']]} onChange={(align) => set({ align })} />
       </div>
@@ -412,8 +439,33 @@ const TextPanel = ({ clip, text }: { clip: Clip; text: TextStyle }) => {
         <label className="check">
           <input type="checkbox" checked={text.background !== null} onChange={(e) => set({ background: e.target.checked ? '#000000' : null })} />배경
         </label>
+        <label className="check">
+          <input type="checkbox" checked={text.color2 !== null} onChange={(e) => set({ color2: e.target.checked ? '#ff6b4a' : null })} />그라데이션
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={text.glow !== null} onChange={(e) => set({ glow: e.target.checked ? '#ff2bd6' : null })} />네온
+        </label>
       </div>
+      {text.color2 !== null && <Color label="아래쪽 글자색" value={text.color2} onChange={(color2) => set({ color2 }, 'text-color')} />}
+      {text.glow !== null && <Color label="네온 색" value={text.glow} onChange={(glow) => set({ glow }, 'text-color')} />}
       {text.background !== null && <Color label="상자 색" value={text.background} onChange={(background) => set({ background }, 'text-bg')} />}
+    </Section>
+  );
+};
+
+const FillPanel = ({ clip, fill }: { clip: Clip; fill: Fill }) => {
+  const set = (patch: Partial<Fill>, key: string | null = 'fill') => patchClip(clip.id, () => ({ fill: { ...fill, ...patch } }), key);
+  return (
+    <Section title="색">
+      <Color label="색" value={fill.color} onChange={(color) => set({ color })} />
+      <label className="check">
+        <input type="checkbox" checked={fill.color2 !== null} onChange={(e) => set({ color2: e.target.checked ? '#ffe3a3' : null }, null)} />그라데이션
+      </label>
+      {fill.color2 !== null && <Color label="아래쪽 색" value={fill.color2} onChange={(color2) => set({ color2 })} />}
+      <div className="pair">
+        <Num label="너비" digits={0} min={1} max={8000} value={fill.w} onChange={(w) => set({ w })} />
+        <Num label="높이" digits={0} min={1} max={8000} value={fill.h} onChange={(h) => set({ h })} />
+      </div>
     </Section>
   );
 };

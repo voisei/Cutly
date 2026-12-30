@@ -1,6 +1,7 @@
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 export const ASSET_MIME = 'application/x-cutly-asset';
+export const TRANSITION_MIME = 'application/x-cutly-transition';
 
 /** 포인터를 누른 뒤 window에서 이동/종료를 추적한다. 요소가 다시 그려져도 드래그가 끊기지 않는다. */
 export const trackPointer = (

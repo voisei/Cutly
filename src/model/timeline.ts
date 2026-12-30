@@ -1,5 +1,5 @@
-import { isBounded, makeTrack, trackKindFor } from './factory';
-import type { Asset, Clip, Project, Track } from './types';
+import { hasClock, isBounded, makeTrack, trackKindFor } from './factory';
+import type { Asset, Clip, Project, Track, TransitionType } from './types';
 
 export const EPS = 1e-4;
 export const MIN_DURATION = 0.05;
@@ -125,7 +125,7 @@ export const trimStart = (p: Project, c: Clip, to: number): Partial<Clip> => {
   return {
     start,
     duration: c.duration - d,
-    offset: c.type === 'image' || c.type === 'text' ? 0 : c.offset + d * c.speed,
+    offset: hasClock(c.type) ? c.offset + d * c.speed : 0,
     keyframes: shiftKeyframes(c, -d),
   };
 };
@@ -175,14 +175,16 @@ const shiftKeyframes = (c: Clip, by: number): Clip['keyframes'] =>
 export const splitClip = (c: Clip, t: number, newId: string): [Clip, Clip] | null => {
   if (t <= c.start + MIN_DURATION - EPS || t >= clipEnd(c) - MIN_DURATION + EPS) return null;
   const d = t - c.start;
-  const left: Clip = { ...c, duration: d, fadeOut: 0, fadeIn: Math.min(c.fadeIn, d) };
+  const left: Clip = { ...c, duration: d, animOut: null, fadeOut: 0, fadeIn: Math.min(c.fadeIn, d) };
   const right: Clip = {
     ...c,
     id: newId,
     start: t,
     duration: c.duration - d,
-    offset: c.type === 'image' || c.type === 'text' ? 0 : c.offset + d * c.speed,
+    offset: hasClock(c.type) ? c.offset + d * c.speed : 0,
     keyframes: shiftKeyframes(c, -d),
+    transition: null,
+    animIn: null,
     fadeIn: 0,
     fadeOut: Math.min(c.fadeOut, c.duration - d),
   };
@@ -238,6 +240,94 @@ export const visibleClips = (p: Project, t: number): Clip[] => {
     .sort((a, b) => order.get(b.trackId)! - order.get(a.trackId)!);
 };
 
+/** 두 클립이 겹쳐 보이는 구간. 경계를 가운데에 두고 앞뒤로 절반씩 */
+export interface Mix {
+  a: Clip;
+  b: Clip;
+  type: TransitionType;
+  from: number;
+  to: number;
+}
+/** 전환까지 포함해 클립이 실제로 그려지고 들리는 범위 */
+export interface Live {
+  from: number;
+  to: number;
+  head: Mix | null;
+  tail: Mix | null;
+}
+
+const lives = new WeakMap<Project, Map<string, Live>>();
+
+const layout = (p: Project): Map<string, Live> => {
+  const known = lives.get(p);
+  if (known) return known;
+  const out = new Map<string, Live>(p.clips.map((c) => [c.id, { from: c.start, to: clipEnd(c), head: null, tail: null }]));
+  for (const track of p.tracks) {
+    const lane = p.clips.filter((c) => c.trackId === track.id).sort((x, y) => x.start - y.start);
+    for (let i = 1; i < lane.length; i++) {
+      const [a, b] = [lane[i - 1], lane[i]];
+      if (!b.transition || !canMix(p, a, b)) continue;
+      const half = Math.min(b.transition.duration, a.duration, b.duration) / 2;
+      const mix: Mix = { a, b, type: b.transition.type, from: b.start - half, to: b.start + half };
+      Object.assign(out.get(a.id)!, { to: mix.to, tail: mix });
+      Object.assign(out.get(b.id)!, { from: mix.from, head: mix });
+    }
+  }
+  lives.set(p, out);
+  return out;
+};
+
+/** 사이에 전환을 넣을 수 있는, 이어진 두 클립인지 */
+export const canMix = (p: Project, a: Clip, b: Clip): boolean =>
+  a.trackId === b.trackId && a.type !== 'adjust' && b.type !== 'adjust' && a.start < b.start && touches(p, a, b);
+
+export const liveOf = (p: Project, c: Clip): Live =>
+  layout(p).get(c.id) ?? { from: c.start, to: clipEnd(c), head: null, tail: null };
+
+export const isLiveAt = (p: Project, c: Clip, t: number): boolean => {
+  const { from, to } = liveOf(p, c);
+  return t >= from - EPS && t < to - EPS;
+};
+
+/** 전환 구간에서는 잘라 둔 앞뒤 부분을 쓰고, 원본이 모자라면 첫 장면이나 마지막 장면에 멈춘다. */
+export const heldSourceTime = (p: Project, c: Clip, t: number): number => {
+  const length = p.assets.find((a) => a.id === c.assetId)?.duration ?? Infinity;
+  return Math.max(0, Math.min(sourceTime(c, t), length - 0.02));
+};
+
+export interface Scene {
+  clip: Clip;
+  mix: Mix | null;
+  /** 전환이 얼마나 진행됐는지 0..1 */
+  progress: number;
+}
+
+/** t초에 그릴 것들. 뒤에서 앞으로. 전환 중인 두 클립은 하나로 묶는다. */
+export const scenesAt = (p: Project, t: number): Scene[] => {
+  const out: Scene[] = [];
+  for (let i = p.tracks.length - 1; i >= 0; i--) {
+    const track = p.tracks[i];
+    if (track.kind !== 'visual' || track.hidden) continue;
+    for (const c of p.clips) {
+      if (c.trackId !== track.id || !isLiveAt(p, c, t)) continue;
+      const { head, tail } = liveOf(p, c);
+      if (tail && t >= tail.from - EPS) continue;
+      const mixing = head && t < head.to ? head : null;
+      out.push({ clip: c, mix: mixing, progress: mixing ? Math.max(0, (t - mixing.from) / (mixing.to - mixing.from)) : 0 });
+    }
+  }
+  return out;
+};
+
+/** 페이드와 전환을 합친 음량 계수. 전환에서는 두 소리의 세기 합이 일정하게 유지된다. */
+export const soundLevel = (p: Project, c: Clip, t: number): number => {
+  const { head, tail } = liveOf(p, c);
+  let f = fadeFactor(c, t, !!head, !!tail);
+  if (head && t < head.to) f *= Math.sin((Math.max(0, t - head.from) / (head.to - head.from)) * (Math.PI / 2));
+  if (tail && t >= tail.from) f *= Math.cos((Math.min(1, (t - tail.from) / (tail.to - tail.from)) * Math.PI) / 2);
+  return Math.max(0, f);
+};
+
 export const isAudible = (p: Project, c: Clip): boolean => {
   if (c.volume <= 0) return false;
   if (c.type !== 'audio' && c.type !== 'video') return false;
@@ -245,12 +335,12 @@ export const isAudible = (p: Project, c: Clip): boolean => {
   return !p.tracks.find((t) => t.id === c.trackId)?.muted;
 };
 
-/** 페이드 인/아웃 계수. 화면 불투명도와 음량에 똑같이 쓴다. */
-export const fadeFactor = (c: Clip, t: number): number => {
+/** 페이드 인/아웃 계수. 화면 불투명도와 음량에 똑같이 쓴다. 전환이 있는 쪽의 페이드는 건너뛴다. */
+export const fadeFactor = (c: Clip, t: number, skipIn = false, skipOut = false): number => {
   const local = t - c.start;
   let f = 1;
-  if (c.fadeIn > 0) f = Math.min(f, local / c.fadeIn);
-  if (c.fadeOut > 0) f = Math.min(f, (c.duration - local) / c.fadeOut);
+  if (c.fadeIn > 0 && !skipIn) f = Math.min(f, local / c.fadeIn);
+  if (c.fadeOut > 0 && !skipOut) f = Math.min(f, (c.duration - local) / c.fadeOut);
   return Math.min(1, Math.max(0, f));
 };
 

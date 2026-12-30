@@ -11,6 +11,8 @@ interface Editor {
   /** 같은 key로 이어지는 변경(드래그, 슬라이더)은 실행 취소 한 번으로 묶는다. */
   gesture: string | null;
   selection: string[];
+  /** 고른 경계. 경계 바로 뒤 클립의 id */
+  seam: string | null;
   snapping: boolean;
   /** 타임라인 1초의 폭(px) */
   zoom: number;
@@ -24,6 +26,7 @@ export const useEditor = create<Editor>(() => ({
   future: [],
   gesture: null,
   selection: [],
+  seam: null,
   snapping: true,
   zoom: 90,
   toast: null,
@@ -75,9 +78,10 @@ export const redo = (): void => {
 
 /** 프로젝트를 통째로 바꾼다(새로 만들기, 열기). 되돌리기 기록도 비운다. */
 export const loadProject = (project: Project): void =>
-  set({ project, past: [], future: [], gesture: null, selection: [] });
+  set({ project, past: [], future: [], gesture: null, selection: [], seam: null });
 
-export const select = (ids: string[]): void => set({ selection: ids });
+export const select = (ids: string[]): void => set({ selection: ids, seam: null });
+export const selectSeam = (id: string): void => set({ selection: [], seam: id });
 export const toggleSelect = (id: string): void => {
   const { selection } = get();
   select(selection.includes(id) ? selection.filter((x) => x !== id) : [...selection, id]);

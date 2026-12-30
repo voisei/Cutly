@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import { clipEnd, fadeFactor, isActiveAt, isAudible, projectDuration, sourceTime } from '../model/timeline';
+import { heldSourceTime, isAudible, liveOf, projectDuration, soundLevel } from '../model/timeline';
 import type { Clip, Project } from '../model/types';
 import { getMedia, subscribeLibrary } from '../media/library';
 import { currentProject, useEditor } from '../store/editor';
 import { renderFrame, type Drawable } from './render';
-import { onFontsLoaded } from './text';
+import { onFontsChanged } from './fonts';
 
 export const usePlayer = create<{ time: number; playing: boolean; loop: boolean }>(() => ({
   time: 0,
@@ -34,6 +34,8 @@ let dirty = true;
 let raf = 0;
 let originWall = 0;
 let originTime = 0;
+/** 구간만 재생할 때 멈출 시각 */
+let until = Infinity;
 
 const invalidate = (): void => {
   dirty = true;
@@ -53,10 +55,12 @@ const seekTo = (p: Player, t: number): void => {
     p.want = t;
     return;
   }
-  if (Math.abs(p.el.currentTime - t) < 1e-3) return;
+  // 0.3초가 0.29999…로 계산돼 바로 앞 프레임이 보이지 않게 살짝 뒤를 찾는다.
+  const at = t + 2e-3;
+  if (Math.abs(p.el.currentTime - at) < 1e-3) return;
   keepFrame(p);
   p.want = null;
-  p.el.currentTime = t;
+  p.el.currentTime = at;
 };
 
 const playerFor = (c: Clip): Player | null => {
@@ -97,16 +101,19 @@ const syncMedia = (project: Project, t: number, playing: boolean): void => {
   const keep = new Set<string>();
   for (const c of project.clips) {
     if (c.type !== 'video' && c.type !== 'audio') continue;
-    if (t < c.start - PRELOAD || t > clipEnd(c) + PRELOAD) continue;
+    const { from, to } = liveOf(project, c);
+    if (t < from - PRELOAD || t > to + PRELOAD) continue;
     const p = playerFor(c);
     if (!p) continue;
     keep.add(c.id);
-    const active = isActiveAt(c, t);
-    const want = Math.max(0, active ? sourceTime(c, t) : t < c.start ? c.offset : sourceTime(c, clipEnd(c) - 0.02));
+    const active = t >= from - 1e-4 && t < to - 1e-4;
+    const want = heldSourceTime(project, c, active ? t : t < from ? from : to - 0.02);
     const audible = isAudible(project, c);
     p.el.muted = !audible;
-    p.el.volume = audible ? Math.min(1, c.volume * fadeFactor(c, t)) : 0;
-    if (playing && active) {
+    p.el.volume = audible ? Math.min(1, c.volume * soundLevel(project, c, t)) : 0;
+    // 원본이 끝났거나 아직 시작하지 않은 전환 구간에서는 멈춘 장면을 보여 준다.
+    const held = Math.abs(heldSourceTime(project, c, t + 0.05) - want) < 1e-3;
+    if (playing && active && !held) {
       if (p.el.playbackRate !== c.speed) p.el.playbackRate = c.speed;
       if (p.el.paused) {
         seekTo(p, want);
@@ -148,7 +155,12 @@ const tick = (now: number): void => {
         playing = false;
       }
     }
+    if (time >= until) {
+      time = until;
+      playing = false;
+    }
     time = Math.max(0, time);
+    if (!playing) until = Infinity;
     setP({ time, playing });
   }
   if (playing || dirty) {
@@ -189,6 +201,7 @@ export const seek = (t: number): void => {
 export const play = (): void => {
   const end = projectDuration(currentProject());
   if (end <= 0) return;
+  until = Infinity;
   let { time } = getP();
   if (time >= end - 1e-3) time = 0;
   originTime = time;
@@ -197,7 +210,15 @@ export const play = (): void => {
   invalidate();
 };
 
+/** 전환이나 움직임을 고르면 그 부분만 재생해 보여 준다. */
+export const playRange = (from: number, to: number): void => {
+  seek(from);
+  play();
+  until = Math.min(to, projectDuration(currentProject()) - 1e-3);
+};
+
 export const pause = (): void => {
+  until = Infinity;
   setP({ playing: false });
   invalidate();
 };
@@ -214,4 +235,4 @@ useEditor.subscribe((s, prev) => {
   if (s.project !== prev.project) invalidate();
 });
 subscribeLibrary(invalidate);
-onFontsLoaded(invalidate);
+onFontsChanged(invalidate);

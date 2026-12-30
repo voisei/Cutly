@@ -1,11 +1,12 @@
 import { useEffect, useState, type CSSProperties, type PointerEvent as RPointerEvent } from 'react';
+import { ensureFont } from './engine/fonts';
 import { pause } from './engine/player';
-import { restoreProject, saveProject } from './media/storage';
+import { restoreFonts, restoreProject, saveProject } from './media/storage';
 import { loadProject, useEditor } from './store/editor';
 import { trackPointer } from './ui/drag';
 import { ExportDialog } from './ui/ExportDialog';
 import { Inspector } from './ui/Inspector';
-import { MediaPanel } from './ui/MediaPanel';
+import { Library } from './ui/Library';
 import { Preview } from './ui/Preview';
 import { bindShortcuts } from './ui/shortcuts';
 import { Timeline } from './ui/Timeline';
@@ -30,7 +31,9 @@ const useAutosave = (): { ready: boolean; status: string } => {
         setStatus('자동 저장 실패');
       }
     };
-    restoreProject()
+    restoreFonts()
+      .catch((e) => console.warn(e))
+      .then(restoreProject)
       .then((p) => alive && p && loadProject(p))
       .catch((e) => console.warn('이전 작업을 불러오지 못했습니다.', e))
       .finally(() => {
@@ -67,6 +70,8 @@ export const App = () => {
   const toast = useEditor((s) => s.toast);
 
   useEffect(bindShortcuts, []);
+  // 왼쪽 위 이름에 쓰는 글꼴
+  useEffect(() => void ensureFont('Jua'), []);
 
   const resize = (e: RPointerEvent) => {
     const y0 = e.clientY;
@@ -84,11 +89,11 @@ export const App = () => {
         }}
       />
       <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'media'} onClick={() => setTab('media')}>미디어</button>
+        <button role="tab" aria-selected={tab === 'media'} onClick={() => setTab('media')}>넣기</button>
         <button role="tab" aria-selected={tab === 'props'} onClick={() => setTab('props')}>속성</button>
       </div>
-      <aside className="left" aria-label="미디어">
-        <MediaPanel />
+      <aside className="left" aria-label="넣기">
+        <Library />
       </aside>
       <Preview />
       <aside className="right" aria-label="속성">

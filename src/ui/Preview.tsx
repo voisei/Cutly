@@ -3,6 +3,7 @@ import { attachCanvas, pause, resizeCanvas, seek, stepFrames, togglePlay, usePla
 import { boxAt } from '../engine/render';
 import { angleTo, hitBox, isRatio, normalizeAngle, RATIOS, resizeBox, rotate, snapMove, type Box, type Vec } from '../model/geometry';
 import { applyTransform, transformAt } from '../model/keyframes';
+import { isPlaced } from '../model/factory';
 import { formatTime, isActiveAt, projectDuration, visibleClips } from '../model/timeline';
 import { addAsset, importFiles, setRatio } from '../store/actions';
 import { currentProject, endGesture, patchClip, select, toggleSelect, useEditor } from '../store/editor';
@@ -68,7 +69,7 @@ export const Preview = () => {
   const pick = (p: Vec) =>
     visibleClips(project, time)
       .reverse()
-      .find((c) => !isLocked(c.trackId) && hitBox(boxAt(project, c, time), p));
+      .find((c) => isPlaced(c.type) && !isLocked(c.trackId) && hitBox(boxAt(project, c, time), p));
 
   const startMove = (e: RPointerEvent) => {
     if (e.button !== 0) return;
@@ -107,7 +108,7 @@ export const Preview = () => {
   };
 
   const active = project.clips.filter(
-    (c) => selection.includes(c.id) && c.type !== 'audio' && isActiveAt(c, time) && !isLocked(c.trackId),
+    (c) => selection.includes(c.id) && isPlaced(c.type) && isActiveAt(c, time) && !isLocked(c.trackId),
   );
   const single = !playing && active.length === 1 ? active[0] : null;
 

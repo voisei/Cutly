@@ -15,6 +15,7 @@ const SHORTCUTS: [string, string][] = [
   ['Shift + Delete', '삭제하고 뒤 클립 당기기'],
   ['Ctrl + Z / Ctrl + Shift + Z', '실행 취소 / 다시 실행'],
   ['Ctrl + C / Ctrl + V', '복사 / 붙여넣기 (이미지 파일도 가능)'],
+  ['Ctrl + Shift + V', '복사한 클립의 효과·움직임만 붙여넣기'],
   ['Ctrl + D', '복제'],
   ['← / →', '한 프레임씩 이동 (Shift: 10프레임)'],
   ['↑ / ↓', '이전 / 다음 클립 경계로'],

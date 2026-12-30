@@ -2,7 +2,7 @@
   "name": "cutly",
   "productName": "Cutly",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "이미지 위에 GIF를 올려 편집하는 영상 편집기",
   "author": "Cutly",
   "type": "module",

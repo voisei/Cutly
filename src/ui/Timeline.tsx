@@ -16,6 +16,7 @@ import {
   findFreeStart,
   formatTime,
   isFree,
+  liveOf,
   projectDuration,
   rollEdit,
   snapEdges,
@@ -26,21 +27,25 @@ import {
   trimEnd,
   trimStart,
 } from '../model/timeline';
-import type { AnimProp, Clip, ClipType, Project, Track } from '../model/types';
+import type { AnimProp, Clip, ClipType, Project, Track, TransitionType } from '../model/types';
 import {
   addAsset,
   addTrack,
+  applyTransition,
   deleteSelection,
   duplicateSelection,
   importFiles,
   patchTrack,
   removeTrack,
+  seamsOf,
   setDuration,
   splitAtPlayhead,
 } from '../store/actions';
-import { commit, currentProject, endGesture, select, toggleSelect, useEditor } from '../store/editor';
+import { transitionName } from '../model/catalog';
+import { commit, currentProject, endGesture, select, selectSeam, toggleSelect, useEditor } from '../store/editor';
 import { ClipStrip } from './ClipStrip';
-import { ASSET_MIME, trackPointer } from './drag';
+import { ASSET_MIME, trackPointer, TRANSITION_MIME } from './drag';
+import { animSpans } from './EffectPanels';
 import { Num } from './fields';
 import { Icon } from './Icon';
 
@@ -52,14 +57,15 @@ export const ZOOM_MAX = 1200;
 
 const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
 
-const TYPE_NAME: Record<ClipType, string> = { image: '이미지', gif: 'GIF', video: '영상', audio: '소리', text: '텍스트' };
+const TYPE_NAME: Record<ClipType, string> = { image: '이미지', gif: 'GIF', video: '영상', audio: '소리', text: '텍스트', shape: '도형', adjust: '조정 레이어' };
 
 const clipName = (p: Project, c: Clip): string =>
-  c.type === 'text' ? c.text!.content.split('\n')[0] : (p.assets.find((a) => a.id === c.assetId)?.name ?? '');
+  c.type === 'text' ? c.text!.content.split('\n')[0] : c.type === 'shape' || c.type === 'adjust' ? TYPE_NAME[c.type] : (p.assets.find((a) => a.id === c.assetId)?.name ?? '');
 
 export const Timeline = () => {
   const project = useEditor((s) => s.project);
   const selection = useEditor((s) => s.selection);
+  const seam = useEditor((s) => s.seam);
   const zoom = useEditor((s) => s.zoom);
   const snapping = useEditor((s) => s.snapping);
   const scroller = useRef<HTMLDivElement>(null);
@@ -269,7 +275,10 @@ export const Timeline = () => {
           'timeline',
         );
       },
-      finish,
+      (moved) => {
+        finish();
+        if (!moved) selectSeam(b.id);
+      },
     );
   };
 
@@ -309,14 +318,28 @@ export const Timeline = () => {
     const id = under && under !== 'above' ? under.id : '';
     return { trackId: id && isFree(project, id, start, 1 / project.fps) ? id : '', start };
   };
+  /** 전환을 놓을 경계. 포인터가 있는 줄에서, 없으면 전체에서 가장 가까운 곳 */
+  const seamNear = (e: DragEvent): Clip | undefined => {
+    const t = timeAt(e.clientX);
+    const under = laneUnder(e.clientY);
+    const all = seamsOf(project);
+    const lane = under && under !== 'above' ? all.filter((c) => c.trackId === under.id) : [];
+    return (lane.length ? lane : all).sort((a, b) => Math.abs(a.start - t) - Math.abs(b.start - t))[0];
+  };
   const dragOver = (e: DragEvent) => {
     e.preventDefault();
+    if (e.dataTransfer.types.includes(TRANSITION_MIME)) return setSnapAt(seamNear(e)?.start ?? null);
     const at = dropAt(e);
     if (at.trackId !== drop?.trackId || at.start !== drop.start) setDrop(at);
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const transition = e.dataTransfer.getData(TRANSITION_MIME) as TransitionType | '';
+    if (transition) {
+      setSnapAt(null);
+      return applyTransition(transition, seamNear(e)?.id);
+    }
     const at = dropAt(e);
     setDrop(null);
     const where = { start: at.start, ...(at.trackId && { trackId: at.trackId }) };
@@ -331,7 +354,7 @@ export const Timeline = () => {
     el.scrollLeft = 0;
   };
 
-  const has = selection.length > 0;
+  const has = selection.length > 0 || !!seam;
   const single = selection.length === 1 ? project.clips.find((c) => c.id === selection[0]) : undefined;
   return (
     <section
@@ -339,7 +362,9 @@ export const Timeline = () => {
       aria-label="타임라인"
       onDragOver={dragOver}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDrop(null);
+        setSnapAt(null);
       }}
       onDrop={onDrop}
     >
@@ -348,7 +373,7 @@ export const Timeline = () => {
           <Icon name="cut" size={16} />
           <span>자르기</span>
         </button>
-        <button onClick={() => duplicateSelection()} disabled={!has} title="복제 (Ctrl+D)">
+        <button onClick={() => duplicateSelection()} disabled={!selection.length} title="복제 (Ctrl+D)">
           <Icon name="copy" size={16} />
           <span>복제</span>
         </button>
@@ -441,14 +466,28 @@ export const Timeline = () => {
                       joinedEnd={!!joined[i + 1]}
                     />
                   ))}
+                  {clips.map((c) => {
+                    const { head } = liveOf(project, c);
+                    return head ? (
+                      <button
+                        key={`${c.id}-mix`}
+                        className={`mix${seam === c.id ? ' on' : ''}`}
+                        style={{ left: head.from * zoom, width: (head.to - head.from) * zoom }}
+                        title={`전환: ${transitionName(head.type)}`}
+                        aria-label={`전환 ${transitionName(head.type)}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => selectSeam(c.id)}
+                      />
+                    ) : null;
+                  })}
                   {!track.locked &&
                     clips.map((c, i) =>
                       joined[i] ? (
                         <span
                           key={`${c.id}-seam`}
-                          className="seam"
+                          className={`seam${seam === c.id ? ' on' : ''}`}
                           style={{ left: c.start * zoom }}
-                          title="끌어서 두 클립의 길이를 함께 조절"
+                          title="누르면 전환 효과 · 끌면 두 클립의 길이를 함께 조절"
                           onPointerDown={(e) => startRoll(e, clips[i - 1], c)}
                         />
                       ) : null,
@@ -564,6 +603,7 @@ interface ClipProps {
 }
 
 const ClipView = ({ clip, name, loop, selected, zoom, height, viewLeft, viewRight, onDrag, onTrim, onKey, joinedStart, joinedEnd }: ClipProps) => {
+  const spans = animSpans(clip);
   const left = clip.start * zoom;
   const width = Math.max(3, clip.duration * zoom);
   const from = Math.max(0, viewLeft - left);
@@ -580,10 +620,12 @@ const ClipView = ({ clip, name, loop, selected, zoom, height, viewLeft, viewRigh
       onPointerDown={(e) => onDrag(e, clip)}
     >
       <div className="body">
-        {clip.type !== 'text' && to > from && <ClipStrip clip={clip} zoom={zoom} from={from} to={to} height={height} />}
+        {clip.assetId && to > from && <ClipStrip clip={clip} zoom={zoom} from={from} to={to} height={height} />}
         {loop > 0 && <LoopMarks clip={clip} loop={loop} zoom={zoom} from={from} to={to} />}
         {clip.fadeIn > 0 && <span className="fade in" style={{ width: clip.fadeIn * zoom }} />}
         {clip.fadeOut > 0 && <span className="fade out" style={{ width: clip.fadeOut * zoom }} />}
+        {spans.in > 0 && <span className="motion in" style={{ width: spans.in * zoom }} />}
+        {spans.out > 0 && <span className="motion out" style={{ width: spans.out * zoom }} />}
         <label style={{ marginLeft: from }}>
           {clip.type === 'gif' && <em>GIF</em>}
           {name}

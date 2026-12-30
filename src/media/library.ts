@@ -1,7 +1,8 @@
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { uid } from '../model/factory';
-import type { Asset } from '../model/types';
-import { animatedMime, decodeAnimated, type AnimatedImage } from './animated';
+import { gifTime } from '../model/timeline';
+import type { Asset, Clip } from '../model/types';
+import { animatedMime, decodeAnimated, frameIndexAt, type AnimatedImage } from './animated';
 
 /** 프로젝트(JSON)에 넣을 수 없는 실제 미디어. asset.id로 찾는다. */
 export interface Media {
@@ -121,6 +122,29 @@ const makePeaks = async (media: Media, duration: number): Promise<void> => {
     }
     media.peaks = peaks;
     changed();
+  } finally {
+    input.dispose();
+  }
+};
+
+/** 영상이나 GIF의 한 장면을 원본 크기의 PNG로 꺼낸다. t는 원본 안의 시각 */
+export const grabFrame = async (c: Clip, t: number): Promise<Blob> => {
+  const media = library.get(c.assetId ?? '')!;
+  const png = async (image: CanvasImageSource, w: number, h: number) => {
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext('2d')!.drawImage(image, 0, 0, w, h);
+    return canvas.convertToBlob({ type: 'image/png' });
+  };
+  if (media.animated) {
+    const frame = media.animated.frames[frameIndexAt(media.animated.starts, gifTime({ ...c, start: 0, offset: t, speed: 1 }, 0, media.animated.duration))];
+    return png(frame, frame.width, frame.height);
+  }
+  const input = openInput(media.blob);
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    const got = track && (await new CanvasSink(track).getCanvas(Math.max(t, await track.getFirstTimestamp())));
+    if (!got) throw new Error('프레임 없음');
+    return await png(got.canvas, got.canvas.width, got.canvas.height);
   } finally {
     input.dispose();
   }

@@ -18,7 +18,7 @@ import {
   type InputVideoTrack,
 } from 'mediabunny';
 import { getMedia, openInput } from '../media/library';
-import { clipEnd, isActiveAt, isAudible, projectDuration, sourceTime, visibleClips } from '../model/timeline';
+import { heldSourceTime, isAudible, isLiveAt, liveOf, projectDuration, scenesAt, soundLevel, sourceTime } from '../model/timeline';
 import type { Clip, Project } from '../model/types';
 import { gifFrame, type GifFrame } from './gif-frame';
 import { sampleFrames } from './sample-frames';
@@ -108,8 +108,8 @@ class VideoReader {
   async advance(t: number): Promise<void> {
     for (const c of this.project.clips) {
       if (c.type !== 'video') continue;
-      if (!isActiveAt(c, t)) {
-        if (this.open.has(c.id) && t >= clipEnd(c) - 1e-4) this.close(c.id);
+      if (!isLiveAt(this.project, c, t)) {
+        if (this.open.has(c.id) && t >= liveOf(this.project, c).to - 1e-4) this.close(c.id);
         continue;
       }
       if (!this.open.has(c.id)) await this.start(c);
@@ -128,7 +128,7 @@ class VideoReader {
     await matchVideoElementColors(track);
     // 첫 프레임이 0초보다 늦게 시작하는 파일에서도 앞부분이 비지 않게 한다.
     const first = Math.max(0, await track.getFirstTimestamp());
-    const wanted = this.times.filter((t) => isActiveAt(c, t)).map((t) => Math.max(first, sourceTime(c, t)));
+    const wanted = this.times.filter((t) => isLiveAt(this.project, c, t)).map((t) => Math.max(first, heldSourceTime(this.project, c, t)));
     this.open.set(c.id, { input, frames: new CanvasSink(track, { poolSize: 2 }).canvasesAtTimestamps(wanted) });
   }
 
@@ -151,15 +151,16 @@ class VideoReader {
 const SAMPLE_RATE = 48000;
 
 /** 클립이 쓰는 구간만 디코딩해 하나의 버퍼로 잇는다. */
-const readAudio = async (c: Clip): Promise<AudioBuffer | null> => {
+const readAudio = async (c: Clip, start: number, end: number): Promise<AudioBuffer | null> => {
   const input = openInput(getMedia(c.assetId)!.blob);
   try {
     const track = await input.getPrimaryAudioTrack();
     if (!track) return null;
-    const from = c.offset;
-    const to = c.offset + c.duration * c.speed;
+    // 전환 때문에 원본의 시작보다 앞을 가리키면 그만큼은 소리가 없다.
+    const from = sourceTime(c, start);
+    const to = sourceTime(c, end);
     let out: AudioBuffer | null = null;
-    for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers(from, to)) {
+    for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers(Math.max(0, from), to)) {
       out ??= new AudioBuffer({
         numberOfChannels: Math.min(2, buffer.numberOfChannels),
         length: Math.max(1, Math.ceil((to - from) * buffer.sampleRate)),
@@ -184,22 +185,19 @@ const mixAudio = async (p: Project, duration: number, signal: AbortSignal): Prom
   const ctx = new OfflineAudioContext(2, Math.ceil(duration * SAMPLE_RATE), SAMPLE_RATE);
   for (const c of clips) {
     throwIfAborted(signal);
-    const buffer = await readAudio(c);
+    const live = liveOf(p, c);
+    const from = Math.max(0, live.from);
+    const span = live.to - from;
+    const buffer = await readAudio(c, from, live.to);
     if (!buffer) continue;
     const src = new AudioBufferSourceNode(ctx, { buffer, playbackRate: c.speed });
-    const gain = new GainNode(ctx, { gain: c.fadeIn > 0 ? 0 : c.volume });
-    const end = clipEnd(c);
-    if (c.fadeIn > 0) {
-      gain.gain.setValueAtTime(0, c.start);
-      gain.gain.linearRampToValueAtTime(c.volume, c.start + Math.min(c.fadeIn, c.duration));
-    }
-    if (c.fadeOut > 0) {
-      gain.gain.setValueAtTime(c.volume, Math.max(c.start + c.fadeIn, end - c.fadeOut));
-      gain.gain.linearRampToValueAtTime(0, end);
-    }
+    const steps = Math.max(2, Math.ceil(span * 60) + 1);
+    const curve = Float32Array.from({ length: steps }, (_, i) => c.volume * soundLevel(p, c, from + (span * i) / (steps - 1)));
+    const gain = new GainNode(ctx, { gain: curve[0] });
+    if (curve.some((v) => v !== curve[0])) gain.gain.setValueCurveAtTime(curve, from, span);
     src.connect(gain).connect(ctx.destination);
-    src.start(c.start);
-    src.stop(end);
+    src.start(from);
+    src.stop(live.to);
   }
   return ctx.startRendering();
 };
@@ -440,7 +438,7 @@ const KEY_EVERY = 2;
 export const estimateSize = async (p: Project, opts: ExportOptions, signal: AbortSignal): Promise<number> => {
   if (opts.still) return (await exportProject(p, opts, () => {}, signal)).blob.size;
   const all = frameTimes(p, opts);
-  const scenes = all.map((t) => visibleClips(p, t).map((c) => c.id).join());
+  const scenes = all.map((t) => scenesAt(p, t).map((s) => s.clip.id).join());
   const { full, delta, cuts } = isVideo(opts.format) ? sampleFrames(scenes, 6, 8, false) : sampleFrames(scenes, 4, 5, true);
   const wanted = [...new Set([...full, ...delta, ...delta.map((i) => i - 1)])].sort((a, b) => a - b);
   const times = wanted.map((i) => all[i]);

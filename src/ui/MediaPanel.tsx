@@ -7,7 +7,7 @@ import { ASSET_MIME } from './drag';
 import { Icon } from './Icon';
 import { loadSample } from './sample';
 
-export const ACCEPT = 'image/*,video/*,audio/*,.gif,.webp,.mkv,.mov,.m4a,.flac';
+export const ACCEPT = 'image/*,video/*,audio/*,.gif,.webp,.mkv,.mov,.m4a,.flac,.srt,.vtt,.ttf,.otf,.ttc,.woff,.woff2';
 
 const KIND: Record<Asset['kind'], string> = { image: '이미지', gif: 'GIF', video: '영상', audio: '소리' };
 
@@ -32,7 +32,7 @@ export const MediaPanel = () => {
           <Icon name="plus" size={16} />
           파일 가져오기
         </button>
-        <button onClick={addText}>
+        <button onClick={() => addText()}>
           <Icon name="text" size={16} />
           텍스트
         </button>

@@ -29,3 +29,4 @@ declare module 'gifenc' {
     format?: 'rgb565' | 'rgb444' | 'rgba4444',
   ): Uint8Array;
 }
+declare module '@fontsource/*';
