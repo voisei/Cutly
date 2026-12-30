@@ -43,6 +43,8 @@ const onKeyDown = (e: KeyboardEvent): void => {
     if (e.code === 'KeyB') return run(splitAtPlayhead);
     return;
   }
+  // 클립을 고르고 숫자를 치면 길이 칸으로 들어간다.
+  if (/^(Digit|Numpad)\d$/.test(e.code) && !e.altKey && !e.shiftKey) return document.getElementById('clip-length')?.focus();
   const arrow = ARROWS[e.code];
   if (arrow) {
     const k = e.shiftKey ? 10 : 1;

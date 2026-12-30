@@ -17,9 +17,11 @@ import {
   formatTime,
   isFree,
   projectDuration,
+  rollEdit,
   snapEdges,
   snapTargets,
   snapToFrame,
+  touches,
   trackLabel,
   trimEnd,
   trimStart,
@@ -33,11 +35,13 @@ import {
   importFiles,
   patchTrack,
   removeTrack,
+  setDuration,
   splitAtPlayhead,
 } from '../store/actions';
 import { commit, currentProject, endGesture, select, toggleSelect, useEditor } from '../store/editor';
 import { ClipStrip } from './ClipStrip';
 import { ASSET_MIME, trackPointer } from './drag';
+import { Num } from './fields';
 import { Icon } from './Icon';
 
 const HEAD = 104;
@@ -246,6 +250,29 @@ export const Timeline = () => {
     );
   };
 
+  /** 이어진 두 클립의 경계를 끌어 양쪽 길이를 함께 바꾼다. */
+  const startRoll = (e: RPointerEvent, a: Clip, b: Clip) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const p0 = currentProject();
+    const asset = p0.assets.find((o) => o.id === a.assetId);
+    const grab = timeAt(e.clientX) - b.start;
+    const both = new Set([a.id, b.id]);
+    trackPointer(
+      e,
+      (ev) => {
+        let to = snapToFrame(timeAt(ev.clientX) - grab, p0.fps);
+        to += snap([to], p0, both, ev);
+        const [left, right] = rollEdit(p0, a, b, to, asset);
+        commit(
+          () => ({ ...p0, clips: p0.clips.map((c) => (c.id === a.id ? { ...c, ...left } : c.id === b.id ? { ...c, ...right } : c)) }),
+          'timeline',
+        );
+      },
+      finish,
+    );
+  };
+
   const startKeyDrag = (e: RPointerEvent, clip: Clip, t: number) => {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -305,6 +332,7 @@ export const Timeline = () => {
   };
 
   const has = selection.length > 0;
+  const single = selection.length === 1 ? project.clips.find((c) => c.id === selection[0]) : undefined;
   return (
     <section
       className={`timeline${drop ? ' dropping' : ''}`}
@@ -347,6 +375,21 @@ export const Timeline = () => {
           <span>소리 트랙</span>
         </button>
         <i />
+        {single && (
+          <div className="length" title="이 클립이 차지하는 시간 · 숫자를 입력하고 Enter">
+            <Num
+              key={single.id}
+              id="clip-length"
+              label="클립 길이"
+              unit="초"
+              digits={2}
+              step={0.05}
+              min={0.05}
+              value={single.duration}
+              onChange={(d) => setDuration(single.id, d)}
+            />
+          </div>
+        )}
         <button onClick={fit} title="전체 보기">전체 보기</button>
         <input
           type="range"
@@ -368,18 +411,19 @@ export const Timeline = () => {
       >
         <div className="canvas" style={{ width: HEAD + total }}>
           <Ruler zoom={zoom} view={view} fps={project.fps} onScrub={scrub} />
-          {project.tracks.map((track) => (
-            <div className={`track ${track.kind}`} key={track.id} style={{ height: LANE_H[track.kind] }}>
-              <TrackHead project={project} track={track} />
-              <div
-                className={`lane${track.hidden ? ' off' : ''}${track.locked ? ' locked' : ''}`}
-                data-lane={track.id}
-                data-kind={track.kind}
-              >
-                {drop?.trackId === track.id && <div className="drop" style={{ left: drop.start * zoom }} />}
-                {project.clips
-                  .filter((c) => c.trackId === track.id)
-                  .map((c) => (
+          {project.tracks.map((track) => {
+            const clips = project.clips.filter((c) => c.trackId === track.id).sort((a, b) => a.start - b.start);
+            const joined = clips.map((c, i) => i > 0 && touches(project, clips[i - 1], c));
+            return (
+              <div className={`track ${track.kind}`} key={track.id} style={{ height: LANE_H[track.kind] }}>
+                <TrackHead project={project} track={track} />
+                <div
+                  className={`lane${track.hidden ? ' off' : ''}${track.locked ? ' locked' : ''}`}
+                  data-lane={track.id}
+                  data-kind={track.kind}
+                >
+                  {drop?.trackId === track.id && <div className="drop" style={{ left: drop.start * zoom }} />}
+                  {clips.map((c, i) => (
                     <ClipView
                       key={c.id}
                       clip={c}
@@ -393,11 +437,26 @@ export const Timeline = () => {
                       onDrag={startClipDrag}
                       onTrim={startTrim}
                       onKey={startKeyDrag}
+                      joinedStart={joined[i]}
+                      joinedEnd={!!joined[i + 1]}
                     />
                   ))}
+                  {!track.locked &&
+                    clips.map((c, i) =>
+                      joined[i] ? (
+                        <span
+                          key={`${c.id}-seam`}
+                          className="seam"
+                          style={{ left: c.start * zoom }}
+                          title="끌어서 두 클립의 길이를 함께 조절"
+                          onPointerDown={(e) => startRoll(e, clips[i - 1], c)}
+                        />
+                      ) : null,
+                    )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           {drop?.trackId === '' && <div className="snapline drop-at" style={{ left: HEAD + drop.start * zoom }} />}
           {snapAt !== null && <div className="snapline" style={{ left: HEAD + snapAt * zoom }} />}
           <Playhead zoom={zoom} viewLeft={view.left} onScrub={scrub} />
@@ -499,9 +558,12 @@ interface ClipProps {
   onDrag: (e: RPointerEvent, c: Clip) => void;
   onTrim: (e: RPointerEvent, c: Clip, side: 'start' | 'end') => void;
   onKey: (e: RPointerEvent, c: Clip, t: number) => void;
+  /** 앞뒤 클립과 붙어 있는지 */
+  joinedStart: boolean;
+  joinedEnd: boolean;
 }
 
-const ClipView = ({ clip, name, loop, selected, zoom, height, viewLeft, viewRight, onDrag, onTrim, onKey }: ClipProps) => {
+const ClipView = ({ clip, name, loop, selected, zoom, height, viewLeft, viewRight, onDrag, onTrim, onKey, joinedStart, joinedEnd }: ClipProps) => {
   const left = clip.start * zoom;
   const width = Math.max(3, clip.duration * zoom);
   const from = Math.max(0, viewLeft - left);
@@ -528,8 +590,13 @@ const ClipView = ({ clip, name, loop, selected, zoom, height, viewLeft, viewRigh
           {clip.speed !== 1 && <small>{clip.speed}×</small>}
         </label>
       </div>
-      <span className="trim start" onPointerDown={(e) => onTrim(e, clip, 'start')} />
-      <span className="trim end" onPointerDown={(e) => onTrim(e, clip, 'end')} />
+      {to - from > (joinedEnd ? 64 : 48) && (
+        <span className="len" style={{ right: width - to + (joinedEnd ? 20 : 5) }}>
+          {Number(clip.duration.toFixed(2))}초
+        </span>
+      )}
+      <span className={`trim start${joinedStart ? ' joined' : ''}`} onPointerDown={(e) => onTrim(e, clip, 'start')} />
+      <span className={`trim end${joinedEnd ? ' joined' : ''}`} onPointerDown={(e) => onTrim(e, clip, 'end')} />
       {keys.map((t) => (
         <span key={t} className="key" style={{ left: t * zoom }} title="키프레임" onPointerDown={(e) => onKey(e, clip, t)} />
       ))}

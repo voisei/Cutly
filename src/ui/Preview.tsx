@@ -250,7 +250,7 @@ const Transport = () => {
   const duration = useEditor((s) => projectDuration(s.project));
   return (
     <div className="transport">
-      <output className="timecode" aria-label="현재 시각">
+      <output className="timecode" aria-label="현재 시각" title="지금 위치 / 전체 길이 (분:초:프레임)">
         {formatTime(time, fps)} <span>/ {formatTime(duration, fps)}</span>
       </output>
       <div className="keys">

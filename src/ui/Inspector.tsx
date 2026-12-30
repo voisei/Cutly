@@ -5,9 +5,9 @@ import { FONTS, loadFont } from '../engine/text';
 import { isBounded } from '../model/factory';
 import { applyCrop, isRatio, RATIOS, type AlignEdge } from '../model/geometry';
 import { applyTransform, keyframeIndexAt, transformAt, upsertKeyframe } from '../model/keyframes';
-import { findFreeStart, isActiveAt, trimEnd, withSpeed } from '../model/timeline';
+import { findFreeStart, isActiveAt, withSpeed } from '../model/timeline';
 import type { AnimProp, BlendMode, Clip, Crop, Ease, Filters, Project, TextStyle, Transform } from '../model/types';
-import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, setRatio, stretchToProject } from '../store/actions';
+import { alignSelection, deleteSelection, fitClip, moveLayer, resizeProject, setDuration, setRatio, stretchToProject } from '../store/actions';
 import { commit, patchClip, useEditor } from '../store/editor';
 import { Choice, Color, Num, Section, Slider } from './fields';
 import { Icon, type IconName } from './Icon';
@@ -174,7 +174,7 @@ const ClipPanel = ({ project, clip }: { project: Project; clip: Clip }) => {
             step={0.05}
             min={0.05}
             value={clip.duration}
-            onChange={(d) => patchClip(clip.id, (c, p) => trimEnd(p, c, c.start + d, asset), 'time')}
+            onChange={(d) => setDuration(clip.id, d)}
           />
         </div>
         {isBounded(clip.type) && (

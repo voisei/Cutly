@@ -16,6 +16,7 @@ import {
   projectDuration,
   snapToFrame,
   splitClip,
+  withDuration,
 } from '../model/timeline';
 import type { Asset, Clip, Project, Track, TrackKind, Transform } from '../model/types';
 import { commit, currentProject, patchClip, select, toast, useEditor } from './editor';
@@ -178,6 +179,17 @@ export const addText = (): void => {
 };
 
 const lockedIds = (p: Project): Set<string> => new Set(p.tracks.filter((t) => t.locked).map((t) => t.id));
+
+export const setDuration = (id: string, seconds: number): void => {
+  const p = currentProject();
+  const c = p.clips.find((o) => o.id === id);
+  if (!c) return;
+  if (lockedIds(p).has(c.trackId)) return toast('잠긴 트랙의 클립은 바꿀 수 없습니다.');
+  const next = withDuration(p, c, seconds);
+  commit(() => next, 'time');
+  const got = next.clips.find((o) => o.id === id)!.duration;
+  if (seconds > got + 0.01) toast(`원본이 짧아서 ${Number(got.toFixed(2))}초까지만 늘릴 수 있습니다.`);
+};
 
 /** 선택한 클립을(없으면 재생헤드 아래 전부를) 자른다. */
 export const splitAtPlayhead = (): void => {

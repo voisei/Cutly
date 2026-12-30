@@ -14,6 +14,7 @@ import {
   withSpeed,
 } from '../src/model/timeline';
 import { transformAt } from '../src/model/keyframes';
+import { rollEdit, touches, withDuration } from '../src/model/timeline';
 import type { Asset, Clip, Project } from '../src/model/types';
 
 const video: Asset = { id: 'v', kind: 'video', name: 'v', mime: '', width: 10, height: 10, duration: 10, hasAudio: true };
@@ -118,4 +119,60 @@ it('스냅은 가장 가까운 후보를 고르고 멀면 무시한다', () => {
 it('시간 표기는 분:초:프레임', () => {
   expect(formatTime(61.5, 30)).toBe('01:01:15');
   expect(formatTime(0.99999, 30)).toBe('00:01:00');
+});
+
+describe('클립 길이', () => {
+  const three = () =>
+    withClips(
+      (q) => makeClip('image', V1(q), 0, 2),
+      (q) => makeClip('image', V1(q), 2, 2),
+      (q) => makeClip('image', V1(q), 5, 1),
+      (q) => makeClip('gif', V2(q), 0, 6),
+    );
+  const spans = (p: Project) => p.clips.map((c) => [c.start, c.duration]);
+
+  it('초를 정하면 붙어 있던 뒤 클립이 따라오고 다른 트랙은 그대로다', () => {
+    const p = three();
+    expect(spans(withDuration(p, p.clips[0], 3.25))).toEqual([[0, 3.25], [3.25, 2], [6.25, 1], [0, 6]]);
+    expect(spans(withDuration(p, p.clips[0], 0.5))).toEqual([[0, 0.5], [0.5, 2], [3.5, 1], [0, 6]]);
+  });
+  it('떨어져 있던 클립은 자리가 모자랄 때만 민다', () => {
+    const p = three();
+    expect(spans(withDuration(p, p.clips[1], 2.5))[2]).toEqual([5, 1]);
+    expect(spans(withDuration(p, p.clips[1], 4))[2]).toEqual([6, 1]);
+  });
+  it('영상은 원본보다 길어지지 않는다', () => {
+    const p = withClips((q) => makeClip('video', V1(q), 0, 2, { assetId: 'v', offset: 1 }));
+    p.assets = [{ id: 'v', kind: 'video', duration: 4 } as Asset];
+    expect(withDuration(p, p.clips[0], 10).clips[0].duration).toBeCloseTo(3);
+  });
+
+  const roll = (p: Project, to: number) => {
+    const [a, b] = p.clips;
+    const [l, r] = rollEdit(p, a, b, to, p.assets.find((x) => x.id === a.assetId));
+    return [{ ...a, ...l }, { ...b, ...r }];
+  };
+  it('경계를 옮기면 한쪽이 늘어난 만큼 다른 쪽이 줄고 계속 붙어 있다', () => {
+    const p = three();
+    expect(touches(p, p.clips[0], p.clips[1])).toBe(true);
+    expect(touches(p, p.clips[1], p.clips[2])).toBe(false);
+    for (const to of [0.7, 1.5, 3.2, -4, 99]) {
+      const [a, b] = roll(p, to);
+      expect(a.start).toBe(0);
+      expect(a.duration).toBeCloseTo(b.start);
+      expect(b.start + b.duration).toBeCloseTo(4);
+      expect(Math.min(a.duration, b.duration)).toBeGreaterThanOrEqual(0.05 - 1e-9);
+    }
+  });
+  it('경계를 옮길 때 양쪽 영상의 원본 범위를 넘지 않는다', () => {
+    const p = withClips(
+      (q) => makeClip('video', V1(q), 0, 2, { assetId: 'v' }),
+      (q) => makeClip('video', V1(q), 2, 2, { assetId: 'v', offset: 0.5 }),
+    );
+    p.assets = [{ id: 'v', kind: 'video', duration: 2.4 } as Asset];
+    expect(roll(p, 3)[0].duration).toBeCloseTo(2.4);
+    expect(roll(p, 3)[1].start).toBeCloseTo(2.4);
+    expect(roll(p, 1)[1]).toMatchObject({ start: 1.5, offset: 0 });
+    expect(roll(p, 1)[0].duration).toBeCloseTo(1.5);
+  });
 });

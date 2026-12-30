@@ -137,6 +137,35 @@ export const trimEnd = (p: Project, c: Clip, to: number, asset: Asset | undefine
   return { duration: end - c.start };
 };
 
+/** 두 클립이 빈틈없이 이어져 있는지. 반 프레임까지는 붙은 것으로 본다. */
+export const touches = (p: Project, a: Clip, b: Clip): boolean => Math.abs(b.start - clipEnd(a)) < 0.5 / p.fps;
+
+/** 이어진 두 클립의 경계를 to로 옮긴다. 하나가 늘면 하나가 줄어 전체 길이와 다른 클립은 그대로다. */
+export const rollEdit = (p: Project, a: Clip, b: Clip, to: number, asset: Asset | undefined): [Partial<Clip>, Partial<Clip>] => {
+  const rest = { ...p, clips: p.clips.filter((c) => c.id !== a.id && c.id !== b.id) };
+  const reach = (t: number) => a.start + trimEnd(rest, a, t, asset).duration!;
+  const at = reach(trimStart(rest, b, reach(to)).start!);
+  return [trimEnd(rest, a, at, asset), trimStart(rest, b, at)];
+};
+
+/**
+ * 클립 길이를 정한다. 뒤에 붙어 있던 클립은 따라 움직여 계속 붙어 있고,
+ * 떨어져 있던 클립은 자리가 모자랄 때만 밀린다. 다른 트랙은 건드리지 않는다.
+ */
+export const withDuration = (p: Project, c: Clip, seconds: number): Project => {
+  const asset = p.assets.find((a) => a.id === c.assetId);
+  const duration = trimEnd({ ...p, clips: [c] }, c, c.start + seconds, asset).duration!;
+  const end = c.start + duration;
+  const later = others(p, c.trackId, new Set([c.id])).filter((o) => o.start >= clipEnd(c) - EPS);
+  const next = later[0];
+  const shift = !next ? 0 : touches(p, c, next) ? end - clipEnd(c) : Math.max(0, end - next.start);
+  const moved = new Set(later.map((o) => o.id));
+  return {
+    ...p,
+    clips: p.clips.map((o) => (o.id === c.id ? { ...o, duration } : moved.has(o.id) && shift ? { ...o, start: o.start + shift } : o)),
+  };
+};
+
 /** 키프레임은 범위 밖으로 나가도 버리지 않는다. 그래야 잘라낸 뒤에도 움직임이 똑같다. */
 const shiftKeyframes = (c: Clip, by: number): Clip['keyframes'] =>
   Object.fromEntries(

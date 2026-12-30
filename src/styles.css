@@ -697,6 +697,17 @@ li:focus-within .acts button {
   margin-left: auto;
   visibility: hidden;
 }
+.tools .length {
+  flex: none;
+  margin-right: 6px;
+}
+.tools .length .num {
+  outline: 1px solid var(--accent);
+}
+.tools .length input {
+  width: 52px;
+  margin: 0;
+}
 .lanes,
 .app > aside {
   scrollbar-width: thin;
@@ -912,6 +923,55 @@ li:focus-within .acts button {
   inset: 22% 3px;
   border-radius: 2px;
   background: #fff;
+}
+/* 이어진 클립에서는 경계 한가운데가 둘을 함께 조절하는 손잡이이고, 그 안쪽이 하나만 자르는 자리다. */
+.trim.joined {
+  width: min(18px, 35%);
+}
+.trim.joined.start::after {
+  left: auto;
+}
+.trim.joined.end::after {
+  right: auto;
+}
+.trim.joined::after {
+  width: 3px;
+}
+.seam {
+  position: absolute;
+  inset-block: 3px;
+  z-index: 2;
+  width: 14px;
+  margin-left: -7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.seam::after {
+  content: '';
+  position: absolute;
+  inset: 24% 4px;
+  border: 1.5px solid var(--line);
+  border-radius: 4px;
+  background: var(--select);
+}
+.seam:hover::after,
+.seam:active::after {
+  inset: 8% 3px;
+  background: var(--accent);
+}
+.len {
+  position: absolute;
+  bottom: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgb(19 18 15 / 0.78);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
 }
 .key {
   position: absolute;
@@ -1146,7 +1206,7 @@ fieldset:disabled {
   }
   .top nav i,
   .top nav .icon[aria-label='단축키'],
-  .tools span {
+  .tools button span {
     display: none;
   }
   .top nav .icon {
@@ -1175,6 +1235,13 @@ fieldset:disabled {
   }
   .trim.end {
     right: -6px;
+  }
+  .seam {
+    width: 24px;
+    margin-left: -12px;
+  }
+  .seam::after {
+    inset-inline: 9px;
   }
   input:not([type]),
   input[inputmode],

@@ -13,11 +13,13 @@ interface NumProps {
   max?: number;
   digits?: number;
   unit?: string;
+  id?: string;
 }
 
 /** 숫자 입력. 이름표를 좌우로 끌면 값이 바뀐다. */
-export const Num = ({ label, value, onChange, step = 1, min = -Infinity, max = Infinity, digits = 1, unit }: NumProps) => {
-  const id = useId();
+export const Num = ({ label, value, onChange, step = 1, min = -Infinity, max = Infinity, digits = 1, unit, id: given }: NumProps) => {
+  const auto = useId();
+  const id = given ?? auto;
   const [draft, setDraft] = useState<string | null>(null);
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
   const apply = () => {
